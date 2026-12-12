@@ -7,15 +7,19 @@
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/*.test.ts"
+    "test": "tsx --test src/*.test.ts",
+    "semear": "tsx src/semear.ts"
   },
   "dependencies": {
     "@digiowa/contract": "*",
     "@hono/node-server": "^1.19.0",
-    "hono": "^4.10.0"
+    "hono": "^4.10.0",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@types/node": "^22.0.0",
+    "@types/pg": "^8.23.1",
     "tsx": "^4.20.0",
     "typescript": "~6.0.3"
   }
