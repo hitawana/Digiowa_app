@@ -1,5 +1,5 @@
-import { TelaProvisoria } from '@/screens/tela-provisoria';
+import { Perfil } from '@/screens/perfil';
 
-export default function Perfil() {
-  return <TelaProvisoria rota="perfil" />;
+export default function Rota() {
+  return <Perfil />;
 }

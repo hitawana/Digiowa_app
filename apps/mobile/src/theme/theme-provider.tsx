@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AccessibilityInfo } from 'react-native';
 
 import { border, pressOffset, radius, shadows } from './borders';
@@ -71,12 +71,24 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
 export function ThemeProvider({
   children,
   initialPrefs = defaultPrefs,
+  onPrefsChange,
 }: {
   children: ReactNode;
   initialPrefs?: Partial<ThemePrefs>;
+  /** Chamado a cada mudança feita pelo aluno (para salvar no aparelho). */
+  onPrefsChange?: (prefs: ThemePrefs) => void;
 }) {
   const [prefs, setAll] = useState<ThemePrefs>({ ...defaultPrefs, ...initialPrefs });
   const [systemReduce, setSystemReduce] = useState(false);
+  const primeira = useRef(true);
+
+  useEffect(() => {
+    if (primeira.current) {
+      primeira.current = false;
+      return;
+    }
+    onPrefsChange?.(prefs);
+  }, [prefs, onPrefsChange]);
 
   useEffect(() => {
     AccessibilityInfo.isReduceMotionEnabled().then(setSystemReduce).catch(() => {});

@@ -1,5 +1,5 @@
-import { TelaProvisoria } from '@/screens/tela-provisoria';
+import { Pendencias } from '@/screens/pendencias';
 
-export default function Pendencias() {
-  return <TelaProvisoria rota="pendencias" />;
+export default function PendenciasRota() {
+  return <Pendencias />;
 }

@@ -1,5 +1,5 @@
-import { TelaProvisoria } from '@/screens/tela-provisoria';
+import { Acesso } from '@/screens/acesso';
 
-export default function Acesso() {
-  return <TelaProvisoria rota="acesso" />;
+export default function AcessoRota() {
+  return <Acesso />;
 }

@@ -1,5 +1,5 @@
-import { TelaProvisoria } from '@/screens/tela-provisoria';
+import { Ajustes } from '@/screens/ajustes';
 
-export default function Ajustes() {
-  return <TelaProvisoria rota="ajustes" />;
+export default function AjustesRota() {
+  return <Ajustes />;
 }

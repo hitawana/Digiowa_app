@@ -1,5 +1,5 @@
-import { TelaProvisoria } from '@/screens/tela-provisoria';
+import { Disciplinas } from '@/screens/disciplinas';
 
-export default function Disciplinas() {
-  return <TelaProvisoria rota="disciplinas" />;
+export default function DisciplinasRota() {
+  return <Disciplinas />;
 }

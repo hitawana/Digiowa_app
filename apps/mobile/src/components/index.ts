@@ -11,6 +11,7 @@ export { Label } from './label';
 export { Mark } from './mark';
 export { Meta } from './meta';
 export { Notice } from './notice';
+export { Passos, PASSOS } from './passos';
 export { CheckerFill, hasPixelGlyphs, PixelIcon, PixelText, type PixelIconName } from './pixel';
 export { Bar, Progress } from './progress';
 export { CircleButton, RoundButton } from './round-button';

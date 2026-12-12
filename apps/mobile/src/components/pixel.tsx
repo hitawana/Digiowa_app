@@ -10,6 +10,10 @@ const ICONS = {
   voltar: ['00100', '01000', '11111', '01000', '00100'],
   seta: ['00100', '00010', '11111', '00010', '00100'],
   fechar: ['10001', '01010', '00100', '01010', '10001'],
+  // Partes do módulo (PARTES do protótipo): Aula, Questão, Laboratório.
+  aula: ['11111', '00000', '11111', '00000', '11100'],
+  questao: ['01110', '00010', '00100', '00000', '00100'],
+  lab: ['01110', '00100', '00100', '01110', '11111'],
 } as const;
 
 export type PixelIconName = keyof typeof ICONS;

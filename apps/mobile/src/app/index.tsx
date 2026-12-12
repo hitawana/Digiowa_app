@@ -1,6 +1,11 @@
 import { Redirect } from 'expo-router';
 
-/** Entrada do app: abre a apresentação, primeira tela do protótipo. */
+import { useEstadoApp } from '@/data/estado-app';
+
+/** Rota inicial (rotaInicial do protótipo): apresentação 1x por aparelho, depois acesso, depois início. */
 export default function Index() {
-  return <Redirect href="/apresentacao" />;
+  const { apresentacaoVista, sessao } = useEstadoApp();
+  if (!apresentacaoVista) return <Redirect href="/apresentacao" />;
+  if (!sessao) return <Redirect href="/acesso" />;
+  return <Redirect href="/inicio" />;
 }

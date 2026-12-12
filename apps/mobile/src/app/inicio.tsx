@@ -1,5 +1,5 @@
-import { TelaProvisoria } from '@/screens/tela-provisoria';
+import { Inicio } from '@/screens/inicio';
 
-export default function Inicio() {
-  return <TelaProvisoria rota="inicio" />;
+export default function InicioRota() {
+  return <Inicio />;
 }

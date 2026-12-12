@@ -1,5 +1,5 @@
-import { TelaProvisoria } from '@/screens/tela-provisoria';
+import { Pastas } from '@/screens/pastas';
 
-export default function Pastas() {
-  return <TelaProvisoria rota="pastas" />;
+export default function PastasRota() {
+  return <Pastas />;
 }
