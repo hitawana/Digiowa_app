@@ -33,7 +33,16 @@ export type CommandState =
   | 'disponivel'
   | 'falhou';
 
-const SHA256_HEX = /^[a-f0-9]{64}$/;
+export const SHA256_HEX = /^[a-f0-9]{64}$/;
+
+/**
+ * Só https. A exceção é o servidor simulado da máquina de desenvolvimento
+ * (emulador Android chega ao host por 10.0.2.2), sempre em http.
+ */
+export function urlDePacoteValida(url: string): boolean {
+  if (url.startsWith('https://')) return true;
+  return /^http:\/\/(10\.0\.2\.2|localhost|127\.0\.0\.1)(:\d+)?\//.test(url);
+}
 
 export function isBaixarPacoteCommand(value: unknown): value is BaixarPacoteCommand {
   if (typeof value !== 'object' || value === null) return false;
@@ -45,7 +54,7 @@ export function isBaixarPacoteCommand(value: unknown): value is BaixarPacoteComm
     typeof v.modulo?.id === 'string' &&
     Number.isInteger(v.modulo?.versao) &&
     typeof v.pacote?.url === 'string' &&
-    v.pacote.url.startsWith('https://') &&
+    urlDePacoteValida(v.pacote.url) &&
     Number.isInteger(v.pacote?.tamanho_bytes) &&
     typeof v.pacote?.sha256 === 'string' &&
     SHA256_HEX.test(v.pacote.sha256) &&

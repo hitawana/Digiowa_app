@@ -19,6 +19,7 @@ test('rejeita versão de contrato desconhecida', () => {
   assert.equal(isBaixarPacoteCommand({ ...valido, versao_contrato: 2 }), false);
 });
 
-test('rejeita URL sem https', () => {
+test('rejeita URL sem https fora do servidor simulado', () => {
   assert.equal(isBaixarPacoteCommand({ ...valido, pacote: { ...valido.pacote, url: 'http://x' } }), false);
+  assert.equal(isBaixarPacoteCommand({ ...valido, pacote: { ...valido.pacote, url: 'http://10.0.2.2:8787/p.json' } }), true);
 });
