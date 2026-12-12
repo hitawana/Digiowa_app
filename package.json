@@ -1,0 +1,20 @@
+{
+  "name": "digiowa",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "mobile": "npm run start -w @digiowa/mobile",
+    "mobile:android": "npm run android -w @digiowa/mobile",
+    "api:dev": "npm run dev -w @digiowa/api",
+    "admin:dev": "npm run dev -w @digiowa/admin",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "verificar:fase0": "node scripts/verificar-fase0.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
