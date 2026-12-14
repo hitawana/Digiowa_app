@@ -4,6 +4,8 @@ import { StyleSheet } from 'react-native';
 
 import { useTheme } from '@/theme';
 
+import { Text } from './text';
+
 /** Ícones de pixel (h-px) do protótipo, em grade 5 × 5. */
 const ICONS = {
   menu: ['11111', '00000', '11111', '00000', '11111'],
@@ -61,6 +63,14 @@ export function hasPixelGlyphs(text: string) {
 
 export function PixelText({ text, height, color }: { text: string; height?: number; color?: string }) {
   const t = useTheme();
+  // Fonte para dislexia: o texto pixelado vira texto comum na fonte escolhida.
+  if (t.dislexia) {
+    return (
+      <Text variant="monoStrong" style={color ? { color } : undefined}>
+        {text}
+      </Text>
+    );
+  }
   const cells: { x: number; y: number }[] = [];
   let x = 0;
   for (const ch of Array.from(text)) {

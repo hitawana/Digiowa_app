@@ -13,12 +13,14 @@ export {
   buildType,
   fontAssets,
   fonts,
+  fontsDislexia,
   fontScales,
   type FontScaleName,
   type TypeVariant,
 } from './typography';
 export {
   defaultPrefs,
+  fonteDislexiaCarregada,
   ThemeProvider,
   useTheme,
   useThemePrefs,

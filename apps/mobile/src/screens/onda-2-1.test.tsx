@@ -68,6 +68,12 @@ describe('Ajustes', () => {
     await fireEvent(screen.getByLabelText('Reduzir animações'), 'valueChange', true);
     expect(memoria.get('prefs')).toMatchObject({ tema: 'alto-contraste', fonte: 'extra-grande', reduzir: true });
   });
+
+  it('liga a fonte para dislexia e grava no aparelho', async () => {
+    await renderTela(<Ajustes />);
+    await fireEvent(screen.getByLabelText(/^Fonte para dislexia/), 'valueChange', true);
+    expect(memoria.get('prefs')).toMatchObject({ dislexia: true });
+  });
 });
 
 describe('Ajuda', () => {

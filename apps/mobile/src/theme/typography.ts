@@ -12,6 +12,9 @@ import type { TextStyle } from 'react-native';
 
 /** Fontes carregadas com useFonts; o peso vem do arquivo, não de fontWeight. */
 export const fontAssets = {
+  // Fonte para dislexia: OpenDyslexic (SIL OFL 1.1), arquivos locais em assets/fonts.
+  OpenDyslexic_400Regular: require('../../assets/fonts/OpenDyslexic-Regular.otf'),
+  OpenDyslexic_700Bold: require('../../assets/fonts/OpenDyslexic-Bold.otf'),
   BigShoulders_700Bold,
   AtkinsonHyperlegibleNext_400Regular,
   AtkinsonHyperlegibleNext_700Bold,
@@ -28,6 +31,18 @@ export const fonts = {
   mono: 'AtkinsonHyperlegibleMono_400Regular',
   monoBold: 'AtkinsonHyperlegibleMono_700Bold',
 } as const;
+
+export type FontRoles = { [K in keyof typeof fonts]: string };
+
+/** Com "Fonte para dislexia" ligada, todos os papéis usam a OpenDyslexic (não há itálico local). */
+export const fontsDislexia: FontRoles = {
+  display: 'OpenDyslexic_700Bold',
+  sans: 'OpenDyslexic_400Regular',
+  sansBold: 'OpenDyslexic_700Bold',
+  sansItalic: 'OpenDyslexic_400Regular',
+  mono: 'OpenDyslexic_400Regular',
+  monoBold: 'OpenDyslexic_700Bold',
+};
 
 /** ux/ D7/D8: escala de fonte do usuário. "grande" é o padrão do app. */
 export type FontScaleName = 'menor' | 'grande' | 'extra-grande';
@@ -86,17 +101,28 @@ const ramp = {
 
 export type TypeVariant = keyof typeof ramp;
 
-export function buildType(scale: number): Record<TypeVariant, TextStyle> {
+const papelDe = Object.fromEntries(Object.entries(fonts).map(([papel, nome]) => [nome, papel])) as Record<string, keyof typeof fonts>;
+
+/**
+ * Com dislexia ligada: troca a família pela OpenDyslexic, tira a caixa alta forçada
+ * e o espaçamento extra (o mesmo tratamento do protótipo).
+ */
+/** Fator dos títulos grandes com a fonte para dislexia (56→39, 48→34, 34→24 px na escala 1). */
+const TITULOS_DISLEXIA = { appName: 0.7, titleXl: 0.7, title: 0.7 } as const;
+
+export function buildType(scale: number, dislexia = false): Record<TypeVariant, TextStyle> {
   const out = {} as Record<TypeVariant, TextStyle>;
   for (const [name, spec] of Object.entries(ramp) as [TypeVariant, TypeSpec][]) {
-    const k = spec.fixed ? 1 : scale;
+    // A OpenDyslexic é bem mais larga: títulos grandes encolhem para não quebrar em muitas linhas.
+    const k = (spec.fixed ? 1 : scale) * (dislexia && name in TITULOS_DISLEXIA ? TITULOS_DISLEXIA[name as keyof typeof TITULOS_DISLEXIA] : 1);
     const fontSize = Math.round(spec.fontSize * k);
     out[name] = {
-      fontFamily: spec.fontFamily,
+      fontFamily: dislexia ? fontsDislexia[papelDe[spec.fontFamily]] : spec.fontFamily,
       fontSize,
-      lineHeight: Math.round(spec.lineHeight * k),
-      letterSpacing: spec.letterSpacing ? +(spec.letterSpacing * fontSize).toFixed(2) : 0,
-      textTransform: spec.uppercase ? 'uppercase' : 'none',
+      // A OpenDyslexic é mais alta: a linha nunca fica menor que o tamanho da letra.
+      lineHeight: Math.max(Math.round(spec.lineHeight * k), dislexia ? Math.round(fontSize * 1.3) : 0),
+      letterSpacing: !dislexia && spec.letterSpacing ? +(spec.letterSpacing * fontSize).toFixed(2) : 0,
+      textTransform: spec.uppercase && !dislexia ? 'uppercase' : 'none',
     };
   }
   return out;

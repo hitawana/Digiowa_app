@@ -1,15 +1,18 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { isLoaded } from 'expo-font';
 import { AccessibilityInfo } from 'react-native';
 
 import { border, pressOffset, radius, shadows } from './borders';
 import { accentFor, palettes, statusColors, type ButtonFill, type MarkFill, type ThemeName } from './colors';
 import { layout, pixel, spacing, touchMin } from './spacing';
-import { buildType, fontScales, fonts, type FontScaleName } from './typography';
+import { buildType, fontScales, fonts, fontsDislexia, type FontRoles, type FontScaleName } from './typography';
 
 /** Preferências do aluno no protótipo final (PREFS_PADRAO em app.js). */
 export interface ThemePrefs {
   tema: ThemeName;
   fonte: FontScaleName;
+  /** Fonte para dislexia (OpenDyslexic local) em toda a interface. */
+  dislexia: boolean;
   /** "Mais cor": cores de estado e disciplina (ligado no protótipo). */
   cor: boolean;
   /** Reduzir animações (D12); também segue o ajuste do sistema. */
@@ -21,6 +24,7 @@ export interface ThemePrefs {
 export const defaultPrefs: ThemePrefs = {
   tema: 'light',
   fonte: 'grande',
+  dislexia: false,
   cor: true,
   reduzir: false,
   botao: 'granulado',
@@ -32,6 +36,8 @@ function buildTheme(prefs: ThemePrefs, systemReduceMotion: boolean) {
   const colors = { ...base, ...accentFor(base, prefs.tema, prefs.botao) };
   const scale = fontScales[prefs.fonte];
   const highContrast = prefs.tema === 'alto-contraste';
+  // Só troca a fonte se o arquivo carregou de verdade; senão segue a letra padrão.
+  const dislexia = prefs.dislexia && fonteDislexiaCarregada();
   return {
     name: prefs.tema,
     isDark: prefs.tema === 'dark',
@@ -44,9 +50,10 @@ function buildTheme(prefs: ThemePrefs, systemReduceMotion: boolean) {
     mark: highContrast ? ('liso' as const) : prefs.marca,
     markColor: highContrast ? '#000000' : prefs.marca === 'marrom' ? colors.marrom : colors.granulado,
     reduceMotion: prefs.reduzir || systemReduceMotion,
-    type: buildType(scale),
+    type: buildType(scale, dislexia),
     fontScale: scale,
-    fonts,
+    dislexia,
+    fonts: (dislexia ? fontsDislexia : fonts) as FontRoles,
     spacing,
     layout,
     pixel,
@@ -59,6 +66,8 @@ function buildTheme(prefs: ThemePrefs, systemReduceMotion: boolean) {
 }
 
 export type Theme = ReturnType<typeof buildTheme>;
+
+export const fonteDislexiaCarregada = () => isLoaded('OpenDyslexic_400Regular') && isLoaded('OpenDyslexic_700Bold');
 
 interface ThemeContextValue {
   theme: Theme;

@@ -2,7 +2,7 @@ import { View } from 'react-native';
 
 import { Screen, Segmented, Text } from '@/components';
 import { useEstadoApp } from '@/data/estado-app';
-import { useTheme, useThemePrefs, type FontScaleName, type ThemeName } from '@/theme';
+import { fonteDislexiaCarregada, useTheme, useThemePrefs, type FontScaleName, type ThemeName } from '@/theme';
 
 import { ChromeTela } from '../chrome';
 import { Chave } from './chave';
@@ -31,6 +31,12 @@ export function Ajustes() {
           ]}
         />
       </View>
+      <Chave
+        rotulo="Fonte para dislexia"
+        ajuda={fonteDislexiaCarregada() ? 'OpenDyslexic, arquivo local' : 'Arquivo da fonte não carregou; segue a letra padrão'}
+        valor={prefs.dislexia}
+        onChange={(dislexia) => setPrefs({ dislexia })}
+      />
       <View style={{ gap: t.spacing[2] }}>
         <Text variant="mono">Contraste e cor</Text>
         <Segmented<ThemeName>

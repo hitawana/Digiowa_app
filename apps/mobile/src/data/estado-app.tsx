@@ -45,6 +45,7 @@ export function prefsSalvas(): Partial<ThemePrefs> {
   if (p.tema && p.tema in palettes) ok.tema = p.tema;
   if (p.fonte && p.fonte in fontScales) ok.fonte = p.fonte;
   if (typeof p.reduzir === 'boolean') ok.reduzir = p.reduzir;
+  if (typeof p.dislexia === 'boolean') ok.dislexia = p.dislexia;
   if (typeof p.cor === 'boolean') ok.cor = p.cor;
   if (p.botao && CORES.includes(p.botao)) ok.botao = p.botao;
   if (p.marca && CORES.includes(p.marca)) ok.marca = p.marca;
