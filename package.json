@@ -11,8 +11,7 @@
     "api:dev": "npm run dev -w @digiowa/api",
     "admin:dev": "npm run dev -w @digiowa/admin",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
-    "verificar:fase0": "node scripts/verificar-fase0.mjs"
+    "test": "npm run test --workspaces --if-present"
   },
   "engines": {
     "node": ">=22"
