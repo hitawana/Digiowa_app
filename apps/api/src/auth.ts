@@ -2,7 +2,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { Context, Next } from 'hono';
 import { sign, verify } from 'hono/jwt';
 
-/** Senha do professor com scrypt e sal aleatório ("sal:hash", hex). */
+/** Senha (professor e administrativo) com scrypt e sal aleatório ("sal:hash", hex). */
 export function hashSenha(senha: string): string {
   const sal = randomBytes(16).toString('hex');
   return `${sal}:${scryptSync(senha, sal, 32).toString('hex')}`;
@@ -15,7 +15,10 @@ export function conferirSenha(senha: string, guardado: string): boolean {
   return esperado.length === calc.length && timingSafeEqual(calc, esperado);
 }
 
-export type Sessao = { papel: 'professor'; id: number } | { papel: 'aluno'; id: number; turma_id: number };
+export type Sessao =
+  | { papel: 'admin'; id: number }
+  | { papel: 'professor'; id: number }
+  | { papel: 'aluno'; id: number; turma_id: number };
 type Claims = Sessao & { exp: number };
 
 const DIA = 24 * 60 * 60;

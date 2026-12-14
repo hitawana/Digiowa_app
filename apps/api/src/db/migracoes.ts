@@ -85,6 +85,45 @@ export const MIGRACOES: { nome: string; sql: string }[] = [
     CREATE INDEX respostas_aluno ON respostas (aluno_id, modulo_id);
     `,
   },
+  {
+    // Perfis (Fase 5): o Administrativo cadastra; professor ↔ turma passa a ser N para N.
+    // Cada aluno continua em exatamente uma turma (alunos.turma_id).
+    nome: '002_perfis',
+    sql: `
+    CREATE TABLE administradores (
+      id BIGSERIAL PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      nome TEXT NOT NULL,
+      senha_hash TEXT NOT NULL,
+      criado_em TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE professor_turma (
+      professor_id BIGINT NOT NULL REFERENCES professores(id) ON DELETE CASCADE,
+      turma_id BIGINT NOT NULL REFERENCES turmas(id) ON DELETE CASCADE,
+      criado_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (professor_id, turma_id)
+    );
+    CREATE INDEX professor_turma_turma ON professor_turma (turma_id);
+    INSERT INTO professor_turma (professor_id, turma_id) SELECT professor_id, id FROM turmas;
+    ALTER TABLE turmas DROP COLUMN professor_id
+    `,
+  },
+  {
+    // Fase 5 (2ª parte da 5.3): acesso do aluno (nunca acessou, ativo, deslogado),
+    // nota calculada no servidor e avaliação do professor nas questões de foto.
+    nome: '003_acompanhamento',
+    sql: `
+    ALTER TABLE alunos ADD COLUMN primeiro_acesso_em TIMESTAMPTZ;
+    ALTER TABLE alunos ADD COLUMN ultimo_acesso_em TIMESTAMPTZ;
+    ALTER TABLE aparelhos ADD COLUMN sessao_ativa BOOLEAN NOT NULL DEFAULT true;
+    ALTER TABLE aparelhos ADD COLUMN sessao_expira_em TIMESTAMPTZ;
+    ALTER TABLE respostas ADD COLUMN correcao JSONB;
+    ALTER TABLE respostas ADD COLUMN avaliacoes JSONB NOT NULL DEFAULT '{}'::jsonb;
+    UPDATE alunos SET primeiro_acesso_em = (SELECT min(ap.atualizado_em) FROM aparelhos ap WHERE ap.aluno_id = alunos.id),
+                      ultimo_acesso_em = (SELECT max(ap.atualizado_em) FROM aparelhos ap WHERE ap.aluno_id = alunos.id)
+      WHERE EXISTS (SELECT 1 FROM aparelhos ap WHERE ap.aluno_id = alunos.id)
+    `,
+  },
 ];
 
 export async function migrar(b: Banco): Promise<string[]> {

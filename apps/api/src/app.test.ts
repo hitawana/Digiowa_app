@@ -14,8 +14,10 @@ import type { MensagemPush } from './push.ts';
 let banco: Banco;
 let app: ReturnType<typeof criarApp>;
 const pushes: MensagemPush[] = [];
+let tokenAdmin = '';
 let tokenProf = '';
 let tokenAluno = '';
+let profId = 0;
 let turmaId = 0;
 
 const modulo: Modulo = {
@@ -35,12 +37,23 @@ const req = async (metodo: string, url: string, corpo?: unknown, token?: string)
 
 before(async () => {
   banco = await bancoEmbutido();
-  assert.deepEqual(await migrar(banco), ['001_inicial']);
+  assert.deepEqual(await migrar(banco), ['001_inicial', '002_perfis', '003_acompanhamento']);
   assert.deepEqual(await migrar(banco), [], 'migração não roda duas vezes');
-  await banco.query("INSERT INTO professores (email, nome, senha_hash) VALUES ('prof@escola.test', 'Prof', $1)", [hashSenha('senha-certa')]);
+  await banco.query("INSERT INTO administradores (email, nome, senha_hash) VALUES ('admin@escola.test', 'Adm', $1)", [hashSenha('senha-admin')]);
   app = criarApp({ banco, segredo: 'teste', urlPublica: 'http://10.0.2.2:3333', push: { enviar: async (m) => (pushes.push(...m), m.map(() => ({ ok: true as const }))) } });
 });
 after(() => banco.fechar());
+
+test('administrativo entra com e-mail e senha e cadastra o professor', async () => {
+  assert.equal((await req('POST', '/admin/login', { email: 'admin@escola.test', senha: 'errada' })).status, 401);
+  const r = await req('POST', '/admin/login', { email: 'ADMIN@escola.test', senha: 'senha-admin' });
+  assert.equal(r.status, 200);
+  tokenAdmin = r.body.token;
+  const p = await req('POST', '/admin/professores', { email: 'prof@escola.test', nome: 'Prof', senha: 'senha-certa' }, tokenAdmin);
+  assert.equal(p.status, 201);
+  profId = p.body.id;
+  assert.equal((await req('POST', '/admin/professores', { email: 'prof@escola.test', nome: 'Prof', senha: 'senha-certa' }, tokenAdmin)).status, 409);
+});
 
 test('professor entra só com a senha certa', async () => {
   assert.equal((await req('POST', '/professor/login', { email: 'prof@escola.test', senha: 'errada' })).status, 401);
@@ -49,13 +62,25 @@ test('professor entra só com a senha certa', async () => {
   tokenProf = r.body.token;
 });
 
-test('cadastra turma e alunos; rotas do professor exigem token', async () => {
-  assert.equal((await req('POST', '/turmas', { codigo: 'JDI 2026', prefixo: 'jdi', vagas: 40 })).status, 401);
-  const t = await req('POST', '/turmas', { codigo: 'JDI 2026', prefixo: 'jdi', vagas: 40 }, tokenProf);
+test('só o administrativo cadastra turma e alunos; o professor só vê a turma depois do vínculo', async () => {
+  assert.equal((await req('POST', '/admin/turmas', { codigo: 'JDI 2026', prefixo: 'jdi', vagas: 40 })).status, 401);
+  assert.equal((await req('POST', '/admin/turmas', { codigo: 'JDI 2026', prefixo: 'jdi', vagas: 40 }, tokenProf)).status, 403);
+  assert.equal((await req('POST', '/turmas', { codigo: 'JDI 2026', prefixo: 'jdi', vagas: 40 }, tokenProf)).status, 404, 'rota antiga do professor saiu');
+  const t = await req('POST', '/admin/turmas', { codigo: 'JDI 2026', prefixo: 'jdi', vagas: 40 }, tokenAdmin);
   assert.equal(t.status, 201);
   turmaId = t.body.id;
-  const a = await req('POST', `/turmas/${turmaId}/alunos`, { alunos: [{ numero: 12, nome: 'Ana' }, { numero: 13, nome: 'Bruno' }] }, tokenProf);
+  const a = await req('POST', `/admin/turmas/${turmaId}/alunos`, { alunos: [{ numero: 12, nome: 'Ana' }, { numero: 13, nome: 'Bruno' }] }, tokenAdmin);
   assert.deepEqual(a.body.map((x: any) => x.matricula), ['JDI-12', 'JDI-13']);
+  // Sem vínculo: a turma não aparece e as rotas da turma respondem como inexistente.
+  assert.deepEqual((await req('GET', '/turmas', undefined, tokenProf)).body, []);
+  assert.equal((await req('GET', `/turmas/${turmaId}/alunos`, undefined, tokenProf)).status, 404);
+  assert.equal((await req('POST', '/admin/vinculos', { professor_id: profId, turma_id: turmaId }, tokenProf)).status, 403);
+  assert.equal((await req('POST', '/admin/vinculos', { professor_id: profId, turma_id: turmaId }, tokenAdmin)).status, 201);
+  // Segunda turma: 1 professor com N turmas.
+  const t2 = await req('POST', '/admin/turmas', { codigo: 'INT 2026', prefixo: 'int', vagas: 30 }, tokenAdmin);
+  await req('POST', '/admin/vinculos', { professor_id: profId, turma_id: t2.body.id }, tokenAdmin);
+  assert.deepEqual((await req('GET', '/turmas', undefined, tokenProf)).body.map((x: any) => x.codigo), ['INT 2026', 'JDI 2026']);
+  assert.deepEqual((await req('GET', '/admin/professores', undefined, tokenAdmin)).body[0].turmas, ['INT 2026', 'JDI 2026']);
 });
 
 test('aluno entra por turma e matrícula e registra o aparelho', async () => {
@@ -65,7 +90,7 @@ test('aluno entra por turma e matrícula e registra o aparelho', async () => {
   assert.equal(r.body.aluno.nome, 'Ana');
   tokenAluno = r.body.token;
   assert.equal((await req('POST', '/aparelhos', { instalacao: 'inst-1', plataforma: 'android', token_push: 'ExponentPushToken[abc]' }, tokenAluno)).status, 201);
-  assert.equal((await req('POST', '/turmas', { codigo: 'X', prefixo: 'X', vagas: 1 }, tokenAluno)).status, 403);
+  assert.equal((await req('POST', '/admin/turmas', { codigo: 'X', prefixo: 'X', vagas: 1 }, tokenAluno)).status, 403);
 });
 
 test('upload calcula o hash, rejeita conteúdo inválido e versão repetida com outro conteúdo', async () => {
@@ -112,4 +137,52 @@ test('respostas sincronizam de forma idempotente e só do próprio aluno', async
   const lista = (await req('GET', `/turmas/${turmaId}/respostas`, undefined, tokenProf)).body;
   assert.equal(lista.length, 1);
   assert.deepEqual([lista[0].respostas, lista[0].finalizada], [{ q1: 2 }, true]);
+});
+
+test('painel da turma: contagens por estado, acesso do aluno e lista de pacotes', async () => {
+  const [lib] = (await req('GET', `/turmas/${turmaId}/liberacoes`, undefined, tokenProf)).body;
+  assert.equal(lib.modulo_id, 'lpoo-2-3');
+  assert.deepEqual(lib.contagens, { recebido: 1, baixado: 0, enviado: 0, deslogado: 0, nunca_acessou: 1 });
+  const alunos = (await req('GET', `/liberacoes/${lib.id}/alunos`, undefined, tokenProf)).body;
+  assert.deepEqual(alunos.map((a: any) => [a.matricula, a.acesso, a.estado]), [['JDI-12', 'ativo', 'recebido'], ['JDI-13', 'nunca_acessou', 'nunca_acessou']]);
+  assert.equal((await req('POST', '/aluno/sair', { instalacao: 'inst-1' }, tokenAluno)).status, 200);
+  const lista = (await req('GET', `/turmas/${turmaId}/alunos`, undefined, tokenProf)).body;
+  assert.deepEqual(lista.map((a: any) => a.acesso), ['deslogado', 'nunca_acessou'], 'já acessou e saiu x nunca acessou');
+  const pacotes = (await req('GET', '/pacotes', undefined, tokenProf)).body;
+  assert.deepEqual(pacotes.map((p: any) => [p.modulo_id, p.versao]), [['lpoo-2-3', 1]]);
+  assert.equal((await req('GET', '/pacotes', undefined, tokenAluno)).status, 403);
+});
+
+test('nota calculada no servidor; foto fica pendente até a avaliação do professor', async () => {
+  // Pacote com questão de foto gravado direto: o upload ainda recusa esse tipo até a etapa da foto no app.
+  const conteudo = {
+    ...modulo, versao: 2,
+    questoes: [
+      { id: 'q1', tipo: 'multipla', enunciado: 'Pilha?', opcoes: ['FIFO', 'LIFO'], gabarito: 1, explicacao: 'LIFO.' },
+      { id: 'q2', tipo: 'pratica', enunciado: 'Operação de inserir?', aceitas: ['push'], gabaritoTexto: 'push', explicacao: 'push.' },
+      { id: 'q3', tipo: 'foto', enunciado: 'Foto do desenho da pilha.', criterio: 'Topo marcado.', explicacao: 'Topo.' },
+    ],
+  };
+  const texto = JSON.stringify({ manifesto: { formato: 1, modulo_id: 'lpoo-2-3', versao: 2 }, conteudo });
+  await banco.query('INSERT INTO pacotes (modulo_id, versao, titulo, sha256, tamanho_bytes, conteudo, enviado_por) VALUES ($1, 2, $2, $3, $4, $5, $6)', [
+    'lpoo-2-3', modulo.titulo, createHash('sha256').update(texto).digest('hex'), texto.length, texto, profId,
+  ]);
+  const r = { versao_contrato: 1, id_envio: 'n1', aluno: { turma: 'JDI 2026', matricula: 'JDI-12' }, modulo: { id: 'lpoo-2-3', versao: 2 }, tipo: 'questao', respostas: { q1: 1, q2: ' PUSH ', q3: 'foto-1.jpg' }, finalizada: true, criado_em: '2026-12-14T10:00:00Z' };
+  const env = await req('POST', '/respostas', r, tokenAluno);
+  assert.deepEqual([env.body.nota.acertos, env.body.nota.total, env.body.nota.pendentes, env.body.nota.itens.q3], [2, 3, 1, 'pendente']);
+  assert.equal((await req('PUT', '/respostas/n1/avaliacoes/q1', { resultado: 'certa' }, tokenProf)).status, 422, 'múltipla usa o gabarito');
+  assert.equal((await req('PUT', '/respostas/n1/avaliacoes/q3', { resultado: 'talvez' }, tokenProf)).status, 400);
+  assert.equal((await req('PUT', '/respostas/n1/avaliacoes/q3', { resultado: 'certa' }, tokenAluno)).status, 403);
+  const av = await req('PUT', '/respostas/n1/avaliacoes/q3', { resultado: 'certa' }, tokenProf);
+  assert.deepEqual([av.status, av.body.acertos, av.body.pendentes], [200, 3, 0]);
+  assert.equal((await req('POST', '/respostas', r, tokenAluno)).body.nota.acertos, 3, 'reenvio da fila mantém a avaliação');
+  const ficha = (await req('GET', `/turmas/${turmaId}/alunos/jdi-12`, undefined, tokenProf)).body;
+  assert.equal(ficha.aluno.acesso, 'deslogado');
+  assert.deepEqual(ficha.respostas.find((x: any) => x.id_envio === 'n1').avaliacoes, { q3: 'certa' });
+});
+
+test('sem o vínculo o professor perde o acesso à turma', async () => {
+  assert.equal((await req('DELETE', `/admin/vinculos/${profId}/${turmaId}`, undefined, tokenAdmin)).status, 200);
+  assert.equal((await req('GET', `/turmas/${turmaId}/respostas`, undefined, tokenProf)).status, 404);
+  assert.equal((await req('GET', '/liberacoes/1/recibos', undefined, tokenProf)).body.length, 0);
 });

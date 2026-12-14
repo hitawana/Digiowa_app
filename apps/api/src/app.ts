@@ -1,15 +1,22 @@
 import { createHash } from 'node:crypto';
 
 import {
+  corrigir,
+  isAvaliacao,
   isRespostaEnviada,
   lerPacote,
   PUSH_CONTRACT_VERSION,
+  type AcessoAluno,
+  type Avaliacao,
   type BaixarPacoteCommand,
   type CommandState,
+  type Correcao,
+  type EstadoNaLiberacao,
+  type QuestaoAvaliavel,
 } from '@digiowa/contract';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 
-import { conferirSenha, emitirToken, exigir, type Sessao } from './auth.ts';
+import { conferirSenha, emitirToken, exigir, hashSenha, type Sessao } from './auth.ts';
 import type { Banco } from './db/banco.ts';
 import type { EnviadorPush } from './push.ts';
 
@@ -26,13 +33,27 @@ const ESTADOS: CommandState[] = ['recebido', 'baixando', 'verificando', 'disponi
 const sha256 = (t: string) => createHash('sha256').update(t, 'utf8').digest('hex');
 const texto = (v: unknown, max = 200): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 
+/** Acesso do aluno `a` (alias da tabela alunos) calculado no banco. */
+const ACESSO = `CASE WHEN a.primeiro_acesso_em IS NULL THEN 'nunca_acessou'
+  WHEN EXISTS (SELECT 1 FROM aparelhos ap WHERE ap.aluno_id = a.id AND ap.sessao_ativa AND (ap.sessao_expira_em IS NULL OR ap.sessao_expira_em > now())) THEN 'ativo'
+  ELSE 'deslogado' END`;
+
 type Env = { Variables: { sessao: Sessao } };
 
 export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
   const app = new Hono<Env>();
+  const admin = exigir('admin', segredo);
   const prof = exigir('professor', segredo);
   const aluno = exigir('aluno', segredo);
   const sessao = (c: { get: (k: 'sessao') => Sessao }) => c.get('sessao');
+
+  /** Questões do pacote publicado (texto guardado no banco), para a correção no servidor. */
+  const questoesDoPacote = async (moduloId: string, versao: number): Promise<QuestaoAvaliavel[] | null> => {
+    const [p] = await db.query<{ conteudo: string }>('SELECT conteudo FROM pacotes WHERE modulo_id = $1 AND versao = $2', [moduloId, versao]);
+    if (!p) return null;
+    const q = (JSON.parse(p.conteudo) as { conteudo?: { questoes?: unknown } }).conteudo?.questoes;
+    return Array.isArray(q) ? (q as QuestaoAvaliavel[]) : null;
+  };
 
   app.onError((e, c) => {
     console.error(e);
@@ -45,13 +66,16 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
   });
 
   // --- Autenticação ---------------------------------------------------------
-  app.post('/professor/login', async (c) => {
+  // Professor e Administrativo entram com e-mail e senha; o token vale 1 dia.
+  const loginPorSenha = (tabela: 'professores' | 'administradores', papel: 'professor' | 'admin') => async (c: Context) => {
     const { email, senha } = await c.req.json().catch(() => ({}));
     if (!texto(email) || !texto(senha)) return c.json({ erro: 'Informe e-mail e senha.' }, 400);
-    const [p] = await db.query<{ id: number; nome: string; senha_hash: string }>('SELECT id, nome, senha_hash FROM professores WHERE email = $1', [email.trim().toLowerCase()]);
+    const [p] = await db.query<{ id: number; nome: string; senha_hash: string }>(`SELECT id, nome, senha_hash FROM ${tabela} WHERE email = $1`, [email.trim().toLowerCase()]);
     if (!p || !conferirSenha(senha, p.senha_hash)) return c.json({ erro: 'E-mail ou senha incorretos.' }, 401);
-    return c.json({ token: await emitirToken({ papel: 'professor', id: Number(p.id) }, segredo, 1), nome: p.nome });
-  });
+    return c.json({ token: await emitirToken({ papel, id: Number(p.id) }, segredo, 1), nome: p.nome });
+  };
+  app.post('/professor/login', loginPorSenha('professores', 'professor'));
+  app.post('/admin/login', loginPorSenha('administradores', 'admin'));
 
   // Aluno entra com o código da turma e a matrícula da lista do professor (sem senha, como no app).
   app.post('/aluno/login', async (c) => {
@@ -61,36 +85,62 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     if (!t) return c.json({ erro: 'Turma não encontrada.' }, 404);
     const [a] = await db.query<{ id: number; nome: string; matricula: string }>('SELECT id, nome, matricula FROM alunos WHERE turma_id = $1 AND upper(matricula) = upper($2)', [t.id, matricula.trim()]);
     if (!a) return c.json({ erro: 'Matrícula não está na lista da turma.' }, 404);
+    await db.query('UPDATE alunos SET primeiro_acesso_em = COALESCE(primeiro_acesso_em, now()), ultimo_acesso_em = now() WHERE id = $1', [a.id]);
     const token = await emitirToken({ papel: 'aluno', id: Number(a.id), turma_id: Number(t.id) }, segredo);
     return c.json({ token, aluno: { nome: a.nome, matricula: a.matricula }, turma: { codigo: t.codigo, prefixo: t.prefixo, vagas: t.vagas } });
   });
 
-  // --- Turmas e alunos (professor) -----------------------------------------
-  const turmaDoProfessor = async (turmaId: string | undefined, profId: number) =>
-    (await db.query<{ id: number; prefixo: string }>('SELECT id, prefixo FROM turmas WHERE id = $1 AND professor_id = $2', [Number(turmaId) || 0, profId]))[0];
+  // --- Cadastro (Administrativo) --------------------------------------------
+  const turmaPorId = async (turmaId: string | undefined) =>
+    (await db.query<{ id: number; prefixo: string }>('SELECT id, prefixo FROM turmas WHERE id = $1', [Number(turmaId) || 0]))[0];
 
-  app.get('/turmas', prof, async (c) => {
-    const rows = await db.query(
-      `SELECT t.id, t.codigo, t.prefixo, t.vagas, count(a.id)::int AS alunos
-       FROM turmas t LEFT JOIN alunos a ON a.turma_id = t.id WHERE t.professor_id = $1 GROUP BY t.id ORDER BY t.codigo`,
-      [sessao(c).id],
-    );
-    return c.json(rows);
+  app.get('/admin/professores', admin, async (c) =>
+    c.json(
+      await db.query(
+        `SELECT p.id, p.email, p.nome, coalesce(array_agg(t.codigo ORDER BY t.codigo) FILTER (WHERE t.id IS NOT NULL), '{}') AS turmas
+         FROM professores p LEFT JOIN professor_turma pt ON pt.professor_id = p.id LEFT JOIN turmas t ON t.id = pt.turma_id
+         GROUP BY p.id ORDER BY p.nome`,
+      ),
+    ),
+  );
+
+  app.post('/admin/professores', admin, async (c) => {
+    const { email, nome, senha } = await c.req.json().catch(() => ({}));
+    if (!texto(email, 120) || !email.includes('@') || !texto(nome, 120) || typeof senha !== 'string' || senha.length < 8)
+      return c.json({ erro: 'Informe e-mail, nome e senha (mínimo 8 caracteres).' }, 400);
+    const existe = await db.query('SELECT 1 FROM professores WHERE email = $1', [email.trim().toLowerCase()]);
+    if (existe.length) return c.json({ erro: 'Já existe professor com esse e-mail.' }, 409);
+    const [p] = await db.query('INSERT INTO professores (email, nome, senha_hash) VALUES ($1, $2, $3) RETURNING id, email, nome', [
+      email.trim().toLowerCase(), nome.trim(), hashSenha(senha),
+    ]);
+    return c.json(p, 201);
   });
 
-  app.post('/turmas', prof, async (c) => {
+  app.get('/admin/turmas', admin, async (c) =>
+    c.json(
+      await db.query(
+        `SELECT t.id, t.codigo, t.prefixo, t.vagas,
+                (SELECT count(*)::int FROM alunos a WHERE a.turma_id = t.id) AS alunos,
+                coalesce((SELECT array_agg(pt.professor_id ORDER BY pt.professor_id) FROM professor_turma pt WHERE pt.turma_id = t.id), '{}') AS professores
+         FROM turmas t ORDER BY t.codigo`,
+      ),
+    ),
+  );
+
+  app.post('/admin/turmas', admin, async (c) => {
     const { codigo, prefixo, vagas } = await c.req.json().catch(() => ({}));
     if (!texto(codigo, 40) || !texto(prefixo, 10) || !Number.isInteger(vagas) || vagas < 1) return c.json({ erro: 'Informe código, prefixo e vagas.' }, 400);
     const existe = await db.query('SELECT 1 FROM turmas WHERE upper(codigo) = upper($1)', [codigo.trim()]);
     if (existe.length) return c.json({ erro: 'Já existe turma com esse código.' }, 409);
-    const [t] = await db.query('INSERT INTO turmas (codigo, prefixo, vagas, professor_id) VALUES ($1, $2, $3, $4) RETURNING id, codigo, prefixo, vagas', [
-      codigo.trim(), prefixo.trim().toUpperCase(), vagas, sessao(c).id,
+    const [t] = await db.query('INSERT INTO turmas (codigo, prefixo, vagas) VALUES ($1, $2, $3) RETURNING id, codigo, prefixo, vagas', [
+      codigo.trim(), prefixo.trim().toUpperCase(), vagas,
     ]);
     return c.json(t, 201);
   });
 
-  app.post('/turmas/:id/alunos', prof, async (c) => {
-    const t = await turmaDoProfessor(c.req.param('id'), sessao(c).id);
+  // A matrícula fica presa à turma (prefixo-número): cada aluno pertence a uma turma só.
+  app.post('/admin/turmas/:id/alunos', admin, async (c) => {
+    const t = await turmaPorId(c.req.param('id'));
     if (!t) return c.json({ erro: 'Turma não encontrada.' }, 404);
     const { alunos } = await c.req.json().catch(() => ({}));
     if (!Array.isArray(alunos) || !alunos.length || !alunos.every((a) => Number.isInteger(a?.numero) && a.numero > 0 && texto(a?.nome, 120)))
@@ -106,10 +156,47 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     return c.json(await db.query('SELECT matricula, nome FROM alunos WHERE turma_id = $1 ORDER BY id', [t.id]), 201);
   });
 
+  app.post('/admin/vinculos', admin, async (c) => {
+    const { professor_id, turma_id } = await c.req.json().catch(() => ({}));
+    const [p] = await db.query('SELECT 1 FROM professores WHERE id = $1', [Number(professor_id) || 0]);
+    const t = await turmaPorId(String(turma_id));
+    if (!p || !t) return c.json({ erro: 'Professor ou turma não encontrado.' }, 404);
+    await db.query('INSERT INTO professor_turma (professor_id, turma_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [Number(professor_id), t.id]);
+    return c.json({ professor_id: Number(professor_id), turma_id: Number(t.id) }, 201);
+  });
+
+  app.delete('/admin/vinculos/:professor/:turma', admin, async (c) => {
+    const r = await db.query('DELETE FROM professor_turma WHERE professor_id = $1 AND turma_id = $2 RETURNING turma_id', [
+      Number(c.req.param('professor')) || 0, Number(c.req.param('turma')) || 0,
+    ]);
+    if (!r.length) return c.json({ erro: 'Vínculo não encontrado.' }, 404);
+    return c.json({ ok: true });
+  });
+
+  // --- Turmas do professor (só as vinculadas pelo Administrativo) -----------
+  const turmaDoProfessor = async (turmaId: string | undefined, profId: number) =>
+    (
+      await db.query<{ id: number; prefixo: string }>(
+        'SELECT t.id, t.prefixo FROM turmas t JOIN professor_turma pt ON pt.turma_id = t.id WHERE t.id = $1 AND pt.professor_id = $2',
+        [Number(turmaId) || 0, profId],
+      )
+    )[0];
+
+  app.get('/turmas', prof, async (c) => {
+    const rows = await db.query(
+      `SELECT t.id, t.codigo, t.prefixo, t.vagas, (SELECT count(*)::int FROM alunos a WHERE a.turma_id = t.id) AS alunos
+       FROM turmas t JOIN professor_turma pt ON pt.turma_id = t.id WHERE pt.professor_id = $1 ORDER BY t.codigo`,
+      [sessao(c).id],
+    );
+    return c.json(rows);
+  });
+
   app.get('/turmas/:id/alunos', prof, async (c) => {
     const t = await turmaDoProfessor(c.req.param('id'), sessao(c).id);
     if (!t) return c.json({ erro: 'Turma não encontrada.' }, 404);
-    return c.json(await db.query('SELECT matricula, nome FROM alunos WHERE turma_id = $1 ORDER BY id', [t.id]));
+    return c.json(
+      await db.query(`SELECT a.matricula, a.nome, ${ACESSO} AS acesso, a.primeiro_acesso_em, a.ultimo_acesso_em FROM alunos a WHERE a.turma_id = $1 ORDER BY a.id`, [t.id]),
+    );
   });
 
   // --- Pacotes ---------------------------------------------------------------
@@ -136,6 +223,15 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     }
     return c.json({ modulo_id: man.modulo_id, versao: man.versao, sha256: hash, tamanho_bytes: Buffer.byteLength(corpo, 'utf8') }, antigo ? 200 : 201);
   });
+
+  // Módulos e versões que o professor pode liberar (P4). O rascunho do editor fica só no aparelho.
+  app.get('/pacotes', prof, async (c) =>
+    c.json(
+      await db.query(
+        'SELECT modulo_id, versao, titulo, sha256, tamanho_bytes, criado_em FROM pacotes ORDER BY modulo_id, versao DESC',
+      ),
+    ),
+  );
 
   // Download do pacote pelo aparelho (bytes exatos, conferidos pelo hash do comando).
   app.get('/pacotes/:modulo/:arquivo', async (c) => {
@@ -210,7 +306,7 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
   });
 
   app.post('/liberacoes/:id/reenviar', prof, async (c) => {
-    const [l] = await db.query<{ id: number }>('SELECT l.id FROM liberacoes l JOIN turmas t ON t.id = l.turma_id WHERE l.id = $1 AND t.professor_id = $2', [Number(c.req.param('id')) || 0, sessao(c).id]);
+    const [l] = await db.query<{ id: number }>('SELECT l.id FROM liberacoes l JOIN professor_turma pt ON pt.turma_id = l.turma_id WHERE l.id = $1 AND pt.professor_id = $2', [Number(c.req.param('id')) || 0, sessao(c).id]);
     if (!l) return c.json({ erro: 'Liberação não encontrada.' }, 404);
     await gerarComandos({ liberacao_id: Number(l.id) });
     return c.json({ push_enviados: await enviarPush(Number(l.id)) });
@@ -221,11 +317,106 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     const rows = await db.query(
       `SELECT a.matricula, a.nome, c.estado, c.erro, c.push_enviado_em, c.push_erro, c.atualizado_em
        FROM comandos c JOIN aparelhos ap ON ap.id = c.aparelho_id JOIN alunos a ON a.id = ap.aluno_id
-       JOIN liberacoes l ON l.id = c.liberacao_id JOIN turmas t ON t.id = l.turma_id
-       WHERE l.id = $1 AND t.professor_id = $2 ORDER BY a.id`,
+       JOIN liberacoes l ON l.id = c.liberacao_id JOIN professor_turma pt ON pt.turma_id = l.turma_id
+       WHERE l.id = $1 AND pt.professor_id = $2 ORDER BY a.id`,
       [Number(c.req.param('id')) || 0, sessao(c).id],
     );
     return c.json(rows);
+  });
+
+  // --- Acompanhamento da turma (P2 e P3) -------------------------------------
+  type LinhaEstado = { liberacao_id: number; aluno_id: number; matricula: string; nome: string; acesso: AcessoAluno; recebido: boolean; baixado: boolean; correcao: Correcao | null };
+
+  /** Estado de cada aluno da turma em cada liberação (opcionalmente de um aluno só). */
+  const estadosNaTurma = async (turmaId: number, alunoId?: number) => {
+    const rows = await db.query<LinhaEstado>(
+      `SELECT l.id AS liberacao_id, a.id AS aluno_id, a.matricula, a.nome, ${ACESSO} AS acesso,
+         EXISTS (SELECT 1 FROM respostas r WHERE r.aluno_id = a.id AND r.modulo_id = p.modulo_id AND r.versao = p.versao AND r.finalizada) AS recebido,
+         EXISTS (SELECT 1 FROM comandos cm JOIN aparelhos ap ON ap.id = cm.aparelho_id WHERE cm.liberacao_id = l.id AND ap.aluno_id = a.id AND cm.estado = 'disponivel') AS baixado,
+         (SELECT r.correcao FROM respostas r WHERE r.aluno_id = a.id AND r.modulo_id = p.modulo_id AND r.versao = p.versao AND r.tipo = 'questao' ORDER BY r.recebido_em DESC LIMIT 1) AS correcao
+       FROM liberacoes l JOIN pacotes p ON p.id = l.pacote_id JOIN alunos a ON a.turma_id = l.turma_id
+       WHERE l.turma_id = $1 AND ($2::bigint IS NULL OR a.id = $2::bigint)
+       ORDER BY l.id, a.id`,
+      [turmaId, alunoId ?? null],
+    );
+    return rows.map((r) => {
+      const estado: EstadoNaLiberacao = r.recebido ? 'recebido' : r.baixado ? 'baixado' : r.acesso === 'ativo' ? 'enviado' : r.acesso;
+      return { liberacao_id: Number(r.liberacao_id), matricula: r.matricula, nome: r.nome, acesso: r.acesso, estado, nota: r.correcao };
+    });
+  };
+
+  const liberacoesDaTurma = (turmaId: number) =>
+    db.query<{ id: number; modulo_id: string; versao: number; titulo: string; criado_em: Date }>(
+      'SELECT l.id, p.modulo_id, p.versao, p.titulo, l.criado_em FROM liberacoes l JOIN pacotes p ON p.id = l.pacote_id WHERE l.turma_id = $1 ORDER BY l.criado_em DESC, l.id DESC',
+      [turmaId],
+    );
+
+  // Painel da turma: um item por módulo liberado, com as contagens por estado.
+  app.get('/turmas/:id/liberacoes', prof, async (c) => {
+    const t = await turmaDoProfessor(c.req.param('id'), sessao(c).id);
+    if (!t) return c.json({ erro: 'Turma não encontrada.' }, 404);
+    const estados = await estadosNaTurma(Number(t.id));
+    return c.json(
+      (await liberacoesDaTurma(Number(t.id))).map((l) => {
+        const contagens = Object.fromEntries(['recebido', 'baixado', 'enviado', 'deslogado', 'nunca_acessou'].map((e) => [e, 0])) as Record<EstadoNaLiberacao, number>;
+        for (const e of estados) if (e.liberacao_id === Number(l.id)) contagens[e.estado] += 1;
+        return { ...l, id: Number(l.id), contagens };
+      }),
+    );
+  });
+
+  // Lista de alunos de uma liberação com o estado de cada um (filtro por estado fica no app).
+  app.get('/liberacoes/:id/alunos', prof, async (c) => {
+    const [l] = await db.query<{ turma_id: number }>(
+      'SELECT l.turma_id FROM liberacoes l JOIN professor_turma pt ON pt.turma_id = l.turma_id WHERE l.id = $1 AND pt.professor_id = $2',
+      [Number(c.req.param('id')) || 0, sessao(c).id],
+    );
+    if (!l) return c.json({ erro: 'Liberação não encontrada.' }, 404);
+    const id = Number(c.req.param('id'));
+    return c.json((await estadosNaTurma(Number(l.turma_id))).filter((e) => e.liberacao_id === id).map(({ liberacao_id: _, ...e }) => e));
+  });
+
+  // Aluno na turma (P3): acesso, estado e nota por módulo liberado, e as respostas recebidas.
+  app.get('/turmas/:id/alunos/:matricula', prof, async (c) => {
+    const t = await turmaDoProfessor(c.req.param('id'), sessao(c).id);
+    if (!t) return c.json({ erro: 'Turma não encontrada.' }, 404);
+    const [a] = await db.query<{ id: number; matricula: string; nome: string; acesso: AcessoAluno; primeiro_acesso_em: Date | null; ultimo_acesso_em: Date | null }>(
+      `SELECT a.id, a.matricula, a.nome, ${ACESSO} AS acesso, a.primeiro_acesso_em, a.ultimo_acesso_em FROM alunos a WHERE a.turma_id = $1 AND upper(a.matricula) = upper($2)`,
+      [t.id, c.req.param('matricula')],
+    );
+    if (!a) return c.json({ erro: 'Aluno não encontrado nesta turma.' }, 404);
+    const estados = await estadosNaTurma(Number(t.id), Number(a.id));
+    const modulos = (await liberacoesDaTurma(Number(t.id))).map((l) => {
+      const e = estados.find((x) => x.liberacao_id === Number(l.id));
+      return { liberacao_id: Number(l.id), modulo_id: l.modulo_id, versao: l.versao, titulo: l.titulo, estado: e?.estado, nota: e?.nota ?? null };
+    });
+    const respostas = await db.query(
+      'SELECT id_envio, modulo_id, versao, tipo, respostas, finalizada, correcao, avaliacoes, recebido_em FROM respostas WHERE aluno_id = $1 ORDER BY recebido_em',
+      [a.id],
+    );
+    const { id: _, ...aluno } = a;
+    return c.json({ aluno, modulos, respostas });
+  });
+
+  // Avaliação do professor numa questão de foto: grava certa ou errada e recalcula a nota.
+  app.put('/respostas/:id_envio/avaliacoes/:questao', prof, async (c) => {
+    const { resultado } = await c.req.json().catch(() => ({}));
+    if (!isAvaliacao(resultado)) return c.json({ erro: 'Informe resultado: certa ou errada.' }, 400);
+    const [r] = await db.query<{ id_envio: string; modulo_id: string; versao: number; respostas: Record<string, number | string>; avaliacoes: Record<string, Avaliacao> }>(
+      `SELECT r.id_envio, r.modulo_id, r.versao, r.respostas, r.avaliacoes FROM respostas r JOIN alunos a ON a.id = r.aluno_id
+       JOIN professor_turma pt ON pt.turma_id = a.turma_id WHERE r.id_envio = $1 AND pt.professor_id = $2 AND r.tipo = 'questao'`,
+      [c.req.param('id_envio'), sessao(c).id],
+    );
+    if (!r) return c.json({ erro: 'Resposta não encontrada.' }, 404);
+    const questoes = await questoesDoPacote(r.modulo_id, r.versao);
+    const q = questoes?.find((x) => x.id === c.req.param('questao'));
+    if (!questoes || !q) return c.json({ erro: 'Questão não encontrada no pacote.' }, 404);
+    if (q.tipo !== 'foto') return c.json({ erro: 'Só questões de foto são avaliadas pelo professor; as demais usam o gabarito.' }, 422);
+    if (r.respostas[q.id] === undefined || r.respostas[q.id] === '') return c.json({ erro: 'O aluno ainda não enviou esta foto.' }, 409);
+    const avaliacoes = { ...r.avaliacoes, [q.id]: resultado };
+    const correcao = corrigir(questoes, r.respostas, avaliacoes);
+    await db.query('UPDATE respostas SET avaliacoes = $2, correcao = $3 WHERE id_envio = $1', [r.id_envio, JSON.stringify(avaliacoes), JSON.stringify(correcao)]);
+    return c.json(correcao);
   });
 
   // --- Aparelho do aluno -----------------------------------------------------
@@ -233,13 +424,23 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     const { instalacao, plataforma, token_push } = await c.req.json().catch(() => ({}));
     if (!texto(instalacao, 100) || !texto(plataforma, 20)) return c.json({ erro: 'Informe instalacao e plataforma.' }, 400);
     const [ap] = await db.query<{ id: number }>(
-      `INSERT INTO aparelhos (aluno_id, instalacao, plataforma, token_push) VALUES ($1, $2, $3, $4)
-       ON CONFLICT (instalacao) DO UPDATE SET aluno_id = excluded.aluno_id, plataforma = excluded.plataforma, token_push = COALESCE(excluded.token_push, aparelhos.token_push), atualizado_em = now()
+      `INSERT INTO aparelhos (aluno_id, instalacao, plataforma, token_push, sessao_ativa, sessao_expira_em) VALUES ($1, $2, $3, $4, true, to_timestamp($5))
+       ON CONFLICT (instalacao) DO UPDATE SET aluno_id = excluded.aluno_id, plataforma = excluded.plataforma, token_push = COALESCE(excluded.token_push, aparelhos.token_push),
+         sessao_ativa = true, sessao_expira_em = excluded.sessao_expira_em, atualizado_em = now()
        RETURNING id`,
-      [sessao(c).id, instalacao, plataforma, texto(token_push, 300) ? token_push : null],
+      [sessao(c).id, instalacao, plataforma, texto(token_push, 300) ? token_push : null, (sessao(c) as Sessao & { exp?: number }).exp ?? null],
     );
     await gerarComandos({ aparelho_id: Number(ap.id) });
     return c.json({ id: Number(ap.id) }, 201);
+  });
+
+  // Saída do aluno no aparelho: o acesso passa a "deslogado" se não houver outra sessão ativa.
+  app.post('/aluno/sair', aluno, async (c) => {
+    const { instalacao } = await c.req.json().catch(() => ({}));
+    if (!texto(instalacao, 100)) return c.json({ erro: 'Informe instalacao.' }, 400);
+    const r = await db.query('UPDATE aparelhos SET sessao_ativa = false, atualizado_em = now() WHERE instalacao = $1 AND aluno_id = $2 RETURNING id', [instalacao, sessao(c).id]);
+    if (!r.length) return c.json({ erro: 'Aparelho não registrado.' }, 404);
+    return c.json({ ok: true });
   });
 
   const aparelhoDoAluno = async (instalacao: string | undefined, alunoId: number) =>
@@ -276,15 +477,19 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
       s.id, r.aluno.turma, r.aluno.matricula,
     ]);
     if (!dono) return c.json({ erro: 'Resposta de outro aluno.' }, 403);
+    // Nota pelo gabarito do pacote da mesma versão; foto fica pendente até a avaliação do professor.
+    const [antes] = await db.query<{ avaliacoes: Record<string, Avaliacao> }>('SELECT avaliacoes FROM respostas WHERE id_envio = $1 AND aluno_id = $2', [r.id_envio, s.id]);
+    const questoes = r.tipo === 'questao' ? await questoesDoPacote(r.modulo.id, r.modulo.versao) : null;
+    const correcao = questoes ? corrigir(questoes, r.respostas, antes?.avaliacoes ?? {}) : null;
     const [row] = await db.query<{ novo: boolean }>(
-      `INSERT INTO respostas (id_envio, aluno_id, modulo_id, versao, tipo, respostas, finalizada, criado_em) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       ON CONFLICT (id_envio) DO UPDATE SET respostas = excluded.respostas, finalizada = excluded.finalizada, versao = excluded.versao, recebido_em = now()
+      `INSERT INTO respostas (id_envio, aluno_id, modulo_id, versao, tipo, respostas, finalizada, criado_em, correcao) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (id_envio) DO UPDATE SET respostas = excluded.respostas, finalizada = excluded.finalizada, versao = excluded.versao, correcao = excluded.correcao, recebido_em = now()
        WHERE respostas.aluno_id = excluded.aluno_id
        RETURNING (xmax = 0) AS novo`,
-      [r.id_envio, s.id, r.modulo.id, r.modulo.versao, r.tipo, JSON.stringify(r.respostas), r.finalizada, r.criado_em],
+      [r.id_envio, s.id, r.modulo.id, r.modulo.versao, r.tipo, JSON.stringify(r.respostas), r.finalizada, r.criado_em, correcao ? JSON.stringify(correcao) : null],
     );
     if (!row) return c.json({ erro: 'id_envio já usado por outro aluno.' }, 409);
-    return c.json({ ok: true }, row.novo ? 201 : 200);
+    return c.json({ ok: true, nota: correcao }, row.novo ? 201 : 200);
   });
 
   app.get('/turmas/:id/respostas', prof, async (c) => {
@@ -292,7 +497,7 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     if (!t) return c.json({ erro: 'Turma não encontrada.' }, 404);
     return c.json(
       await db.query(
-        `SELECT a.matricula, a.nome, r.modulo_id, r.versao, r.tipo, r.respostas, r.finalizada, r.recebido_em
+        `SELECT r.id_envio, a.matricula, a.nome, r.modulo_id, r.versao, r.tipo, r.respostas, r.finalizada, r.correcao, r.avaliacoes, r.recebido_em
          FROM respostas r JOIN alunos a ON a.id = r.aluno_id WHERE a.turma_id = $1 ORDER BY r.recebido_em`,
         [t.id],
       ),
