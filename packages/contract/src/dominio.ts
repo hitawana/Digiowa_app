@@ -24,7 +24,24 @@ export interface Unidade {
   esquema?: string[];
   /** Resumo-chave, destaque técnico ou síntese da unidade. */
   destaque?: string;
+  /** Foto inserida pelo professor no editor (P5). Vai dentro do pacote único. */
+  imagem?: ImagemDaAula;
 }
+
+/** Onde a foto aparece na unidade (posição escolhida no editor). */
+export const POSICOES_DA_IMAGEM = ['antes_do_texto', 'depois_do_texto', 'depois_do_esquema'] as const;
+export type PosicaoDaImagem = (typeof POSICOES_DA_IMAGEM)[number];
+
+/** Foto da Aula embutida no pacote: data URL base64, já reduzida antes do envio. */
+export interface ImagemDaAula {
+  /** data:image/jpeg|png|webp;base64,... */
+  dados: string;
+  /** Texto alternativo obrigatório (D10). */
+  descricao: string;
+  posicao: PosicaoDaImagem;
+}
+
+const IMAGEM_DATA_URL = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
 
 export interface Aula {
   unidades: Unidade[];
@@ -115,6 +132,13 @@ export function validarModulo(value: unknown): Resultado<Modulo> {
     else
       m.aula.unidades.forEach((u: any, i: number) => {
         if (!texto(u?.titulo) || !texto(u?.texto)) erros.push(`unidade ${i + 1}: título ou texto vazio`);
+        if (u?.imagem !== undefined) {
+          const im = u.imagem;
+          if (!im || typeof im.dados !== 'string' || !IMAGEM_DATA_URL.test(im.dados)) erros.push(`unidade ${i + 1}: imagem precisa ser JPEG, PNG ou WebP em base64`);
+          if (!texto(im?.descricao)) erros.push(`unidade ${i + 1}: imagem sem descrição`);
+          if (!POSICOES_DA_IMAGEM.includes(im?.posicao)) erros.push(`unidade ${i + 1}: posição da imagem inválida`);
+          if (im?.posicao === 'depois_do_esquema' && !Array.isArray(u.esquema)) erros.push(`unidade ${i + 1}: imagem depois do esquema numa unidade sem esquema`);
+        }
       });
   }
   if (!Array.isArray(m.questoes)) erros.push('questoes precisa ser lista');
