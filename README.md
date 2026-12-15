@@ -22,19 +22,19 @@ O método é Design Science Research (Hevner et al., 2004; Peffers et al., 2007)
 ## Escopo e Histórias de Usuário
 
 ```mermaid
-%%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 28, "rankSpacing": 56, "padding": 12}, "themeVariables": {"fontSize": "14px", "lineColor": "#8a8f98", "edgeLabelBackground": "#ECEBE6", "primaryTextColor": "#17181a"}, "themeCSS": ".node rect, .node path, .node circle { filter: drop-shadow(3px 3px 0 #8a8f98); } .edgeLabel { border-radius: 4px; }"}}%%
+%%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 36, "rankSpacing": 64, "padding": 12}, "themeVariables": {"fontSize": "14px", "lineColor": "#8a8f98", "edgeLabelBackground": "#ECEBE6", "primaryTextColor": "#17181a"}, "themeCSS": ".node rect, .node path, .node circle { filter: drop-shadow(3px 3px 0 #8a8f98); } .edgeLabel { border-radius: 4px; }"}}%%
 flowchart LR
-  ADM(["Administrativo"]) -->|cadastro| API[("API e banco")]
-  PROF(["Professor"]) <-->|"liberação · recibos"| API
-  API <-.->|"pacote · respostas"| APP["App do aluno"]
-  APP --- ALU(["Aluno"])
+  ADM(["Administrativo · Painel Web"]) -->|vínculo às turmas| PROF(["Professor · App"])
+  ADM -->|matrícula na turma| ALU(["Aluno · App"])
+  PROF <-->|"liberação · acompanhamento"| API[("API")]
+  ALU <-.->|"módulo · respostas"| API
 
-  classDef ator fill:#F4F4F0,stroke:#17181a,stroke-width:2px,color:#17181a
+  classDef perfil fill:#F4F4F0,stroke:#17181a,stroke-width:2px,color:#17181a
+  classDef gestao fill:#F4F4F0,stroke:#17181a,stroke-width:3px,color:#17181a
   classDef nucleo fill:#7a3f1d,stroke:#17181a,stroke-width:2px,color:#F4F4F0
-  classDef app fill:#F4F4F0,stroke:#17181a,stroke-width:3px,color:#17181a
-  class ADM,PROF,ALU ator
+  class PROF,ALU perfil
+  class ADM gestao
   class API nucleo
-  class APP app
 ```
 
 ### Aluno
