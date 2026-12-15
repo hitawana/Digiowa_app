@@ -43,6 +43,11 @@ export const servidorMock = {
   registrarAparelho: jest.fn(async () => ({})),
   buscarComandos: jest.fn(async () => []),
   enviarRecibo: jest.fn(async () => ({})),
+  sairNaApi: jest.fn(async () => ({})),
+  /** Cliente genérico (telas do professor); cada teste define as respostas. */
+  chamar: jest.fn(async (..._args: any[]): Promise<unknown> => {
+    throw new Error('sem servidor nos testes');
+  }),
   ErroEnvio: class extends Error {
     constructor(m: string, public tipo: string) {
       super(m);

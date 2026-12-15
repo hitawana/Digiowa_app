@@ -5,6 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 
 import { EstadoAppProvider, gravarPrefs, prefsSalvas } from '@/data/estado-app';
+import { ProfessorProvider } from '@/data/professor';
 import { SimuladorRede } from '@/dev/simulador-rede';
 import { fontAssets, ThemeProvider, useTheme } from '@/theme';
 
@@ -24,8 +25,10 @@ export default function RootLayout() {
   return (
     <ThemeProvider initialPrefs={prefsIniciais} onPrefsChange={gravarPrefs}>
       <EstadoAppProvider>
-        <Navigator />
-        <SimuladorRede />
+        <ProfessorProvider>
+          <Navigator />
+          <SimuladorRede />
+        </ProfessorProvider>
       </EstadoAppProvider>
     </ThemeProvider>
   );

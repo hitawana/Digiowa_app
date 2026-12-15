@@ -2,6 +2,7 @@ import { render } from '@testing-library/react-native';
 import type { ReactElement } from 'react';
 
 import { EstadoAppProvider, gravarPrefs } from '@/data/estado-app';
+import { ProfessorProvider } from '@/data/professor';
 import { ThemeProvider, type ThemePrefs } from '@/theme';
 
 export function renderWithTheme(ui: ReactElement, prefs?: ThemePrefs) {
@@ -12,7 +13,9 @@ export function renderWithTheme(ui: ReactElement, prefs?: ThemePrefs) {
 export function renderTela(ui: ReactElement, prefs?: Partial<ThemePrefs>) {
   return render(
     <ThemeProvider initialPrefs={prefs} onPrefsChange={gravarPrefs}>
-      <EstadoAppProvider>{ui}</EstadoAppProvider>
+      <EstadoAppProvider>
+        <ProfessorProvider>{ui}</ProfessorProvider>
+      </EstadoAppProvider>
     </ThemeProvider>,
   );
 }

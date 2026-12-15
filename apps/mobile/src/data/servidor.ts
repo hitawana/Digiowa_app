@@ -46,7 +46,7 @@ export class ErroEnvio extends Error {
 export const indicaInstabilidade = (e: unknown) => !(e instanceof ErroEnvio) || e.tipo !== 'recusado';
 
 /** Requisição com tempo-limite e erros classificados (rede, tempo, servidor, recusado). */
-async function chamar<T>(metodo: 'GET' | 'POST', caminho: string, corpo?: unknown, token?: string): Promise<T> {
+export async function chamar<T>(metodo: 'GET' | 'POST' | 'PUT', caminho: string, corpo?: unknown, token?: string): Promise<T> {
   const ctl = new AbortController();
   const tm = setTimeout(() => ctl.abort(), TEMPO_LIMITE);
   let res: Response;
@@ -84,4 +84,7 @@ export const enviarRecibo = (token: string, idComando: string, estado: CommandSt
   chamar('POST', `/comandos/${encodeURIComponent(idComando)}/recibo`, { estado, erro }, token);
 
 /** Envio idempotente: a API guarda por id_envio, então reenviar não duplica. */
+/** Saída do aluno: a API passa o acesso para "deslogado" (melhor esforço; sem rede, fica para o vencimento do token). */
+export const sairNaApi = (token: string, instalacao: string) => chamar('POST', '/aluno/sair', { instalacao }, token);
+
 export const enviarResposta = async (r: RespostaEnviada, token: string) => void (await chamar('POST', '/respostas', r, token));

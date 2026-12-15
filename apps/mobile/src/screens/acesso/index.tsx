@@ -2,7 +2,7 @@ import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, View } from 'react-native';
 
-import { Progress, RoundButton, Screen, StateBlock, Text, TextField } from '@/components';
+import { Button, Progress, RoundButton, Screen, StateBlock, Text, TextField } from '@/components';
 import { useEstadoApp } from '@/data/estado-app';
 import { MODULOS } from '@/data/fixtures/modulos';
 import type { Turma } from '@/data/fixtures/turmas';
@@ -110,6 +110,7 @@ export function Acesso() {
       )}
       {falha && <StateBlock variant="error" head={falha.head} text={falha.text} />}
       <RoundButton title="Entrar" onPress={enviar} disabled={!!baixando} />
+      <Button title="Sou professor" variant="link" onPress={() => router.push('/professor/entrar')} accessibilityHint="Abre o acesso com e-mail e senha" />
     </Screen>
   );
 }

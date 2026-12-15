@@ -14,7 +14,13 @@ export type Rota =
   | 'disciplina'
   | 'perfil'
   | 'ajustes'
-  | 'ajuda';
+  | 'ajuda'
+  // Professor (Fase 5, P1 a P4): mesmo app, telas do papel que entrou.
+  | 'prof-entrar'
+  | 'prof-turma'
+  | 'prof-turmas'
+  | 'prof-aluno'
+  | 'prof-modulos';
 
 export interface ConfigRota {
   /** Título da barra (TITULOS). Módulo, pastas e disciplina mostram o nome real na Fase 2. */
@@ -55,4 +61,19 @@ export const ROTAS: Record<Rota, ConfigRota> = {
   perfil: { titulo: 'Perfil', esquerda: 'voltar', chrome: true, aa: true, segue: [] },
   ajustes: { titulo: 'Ajustes', esquerda: 'voltar', chrome: true, aa: true, segue: [] },
   ajuda: { titulo: 'Como funciona', esquerda: 'voltar', chrome: true, aa: true, segue: [] },
+  'prof-entrar': { titulo: 'Professor', esquerda: 'voltar', chrome: true, aa: false, segue: [{ rota: 'prof-turma', rotulo: 'Entrar' }] },
+  'prof-turma': {
+    titulo: 'Painel da turma',
+    esquerda: 'menu',
+    chrome: true,
+    aa: true,
+    segue: [
+      { rota: 'prof-aluno', rotulo: 'Abrir aluno' },
+      { rota: 'prof-modulos', rotulo: 'Módulos' },
+      { rota: 'prof-turmas', rotulo: 'Trocar de turma' },
+    ],
+  },
+  'prof-turmas': { titulo: 'Trocar de turma', esquerda: 'voltar', chrome: true, aa: true, segue: [{ rota: 'prof-turma', rotulo: 'Escolher turma' }] },
+  'prof-aluno': { titulo: 'Aluno', esquerda: 'voltar', chrome: true, aa: true, segue: [] },
+  'prof-modulos': { titulo: 'Módulos', esquerda: 'voltar', chrome: true, aa: true, segue: [{ rota: 'prof-turma', rotulo: 'Liberar' }] },
 };

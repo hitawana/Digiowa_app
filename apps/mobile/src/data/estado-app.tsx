@@ -13,7 +13,7 @@ import { MODULOS, PACOTES_INICIAIS } from './fixtures/modulos';
 import type { Turma } from './fixtures/turmas';
 import { useRedeReal } from './rede-real';
 import * as repo from './repositorio';
-import { baixarPacote, buscarComandos, enviarRecibo, enviarResposta, entrarNaApi, ErroEnvio, indicaInstabilidade, registrarAparelho, sha256 } from './servidor';
+import { baixarPacote, buscarComandos, enviarRecibo, enviarResposta, entrarNaApi, ErroEnvio, indicaInstabilidade, registrarAparelho, sairNaApi, sha256 } from './servidor';
 
 /** Textos da barra de conexão (REDE_TXT do protótipo). */
 export const REDE_TXT: Record<Rede, string> = {
@@ -148,6 +148,8 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
     if (t) return t;
     const r = await entrarNaApi(sessao.turma, sessao.mat);
     gravar(chaveToken, r.token);
+    // Token novo: registra o aparelho de novo para a API marcar a sessão como ativa.
+    apagar(`aparelho.${sessao.turma}|${sessao.mat}`);
     setAlunos((lista) => {
       const novo = { ...lista, [`${sessao.turma}|${sessao.mat}`]: { nome: r.aluno.nome } };
       gravar('alunos', novo);
@@ -424,9 +426,16 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
   );
 
   const sair = useCallback(() => {
+    // Avisa a API (acesso passa a "deslogado"); sem rede, segue offline do mesmo jeito.
+    const token = tokenAtual();
+    if (token && rede !== 'offline') sairNaApi(token, instalacao).catch(() => undefined);
+    if (aluno) {
+      apagar(`aparelho.${aluno}`);
+      apagar(`token.${aluno}`);
+    }
     setSessao(null);
     apagar('sessao');
-  }, []);
+  }, [tokenAtual, rede, instalacao, aluno]);
 
   const setPrefsLab = useCallback((p: Partial<PrefsLab>) => {
     setLab((atual) => {

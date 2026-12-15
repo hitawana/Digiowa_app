@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 
 import { AppBar, ConnectionBar, IconButton } from '@/components';
 import { REDE_TXT, useEstadoApp } from '@/data/estado-app';
+import { useProfessor } from '@/data/professor';
 import { ROTAS, type Rota } from '@/navigation/rotas';
 
 /** Volta uma tela; sem histórico (rota aberta direto), cai na tela-base da sessão. */
@@ -17,8 +18,11 @@ export function voltar() {
 export function ChromeTela({ rota, titulo, onMenu }: { rota: Rota; titulo?: string; onMenu?: () => void }) {
   const cfg = ROTAS[rota];
   const { rede, sessao, dados, enviando } = useEstadoApp();
-  // O indicador de pendências só existe com sessão, fora do acesso e quando há pendências (> 0).
-  const pendentes = sessao && rota !== 'acesso' ? dados.pendencias.length : 0;
+  const { sessaoProf } = useProfessor();
+  const doProfessor = rota.startsWith('prof-');
+  const comSessao = doProfessor ? !!sessaoProf : !!sessao;
+  // O indicador de pendências é do aluno: só com sessão, fora do acesso e quando há pendências (> 0).
+  const pendentes = !doProfessor && sessao && rota !== 'acesso' ? dados.pendencias.length : 0;
 
   const esquerda =
     cfg.esquerda === 'voltar' ? (
@@ -39,7 +43,7 @@ export function ChromeTela({ rota, titulo, onMenu }: { rota: Rota; titulo?: stri
         title={titulo ?? cfg.titulo}
         left={esquerda}
         right={
-          cfg.aa && sessao && rota !== 'ajustes' ? (
+          cfg.aa && comSessao && rota !== 'ajustes' ? (
             <IconButton label="Aa" accessibilityLabel="Ajustes de leitura e tema" onPress={() => router.push('/ajustes')} />
           ) : undefined
         }
