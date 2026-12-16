@@ -67,7 +67,20 @@ export interface QuestaoPratica {
   explicacao: string;
 }
 
-export type Questao = QuestaoMultipla | QuestaoPratica;
+/**
+ * Questão de foto (L3, etapa 5.4): o aluno fotografa o que fez e o professor avalia depois.
+ * A resposta é a foto em data URL (JPEG, PNG ou WebP em base64), enviada junto com as demais.
+ */
+export interface QuestaoFoto {
+  id: string;
+  tipo: 'foto';
+  enunciado: string;
+  /** O que o professor confere na foto. */
+  criterio: string;
+  explicacao: string;
+}
+
+export type Questao = QuestaoMultipla | QuestaoPratica | QuestaoFoto;
 
 export interface Laboratorio {
   tipo: '2d' | '3d';
@@ -114,6 +127,8 @@ function validarQuestao(q: any, onde: string, erros: string[]) {
   } else if (q.tipo === 'pratica') {
     if (!Array.isArray(q.aceitas) || q.aceitas.length === 0 || !q.aceitas.every(texto)) erros.push(`${onde}: sem respostas aceitas`);
     if (!texto(q.gabaritoTexto)) erros.push(`${onde}: gabarito vazio`);
+  } else if (q.tipo === 'foto') {
+    if (!texto(q.criterio)) erros.push(`${onde}: sem critério de avaliação da foto`);
   } else erros.push(`${onde}: tipo desconhecido`);
 }
 
@@ -158,6 +173,14 @@ export function validarModulo(value: unknown): Resultado<Modulo> {
 }
 
 /** Compara a resposta prática com as aceitas: sem caixa, sem espaços nas pontas e espaços repetidos. */
+/** Tamanho máximo da foto de uma resposta, em caracteres da data URL (cerca de 1,1 MB de imagem). */
+export const LIMITE_FOTO_RESPOSTA = 1_500_000;
+
+/** Resposta de questão de foto: imagem em data URL dentro do limite. */
+export function fotoDaRespostaValida(valor: unknown): valor is string {
+  return typeof valor === 'string' && valor.length <= LIMITE_FOTO_RESPOSTA && IMAGEM_DATA_URL.test(valor);
+}
+
 export function respostaAceita(q: QuestaoPratica, valor: string): boolean {
   const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
   return q.aceitas.some((a) => norm(a) === norm(valor));

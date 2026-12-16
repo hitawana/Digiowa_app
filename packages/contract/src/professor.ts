@@ -22,21 +22,8 @@ export type AcessoAluno = (typeof ACESSOS_DO_ALUNO)[number];
 export const ESTADOS_NA_LIBERACAO = ['recebido', 'baixado', 'enviado', 'deslogado', 'nunca_acessou'] as const;
 export type EstadoNaLiberacao = (typeof ESTADOS_NA_LIBERACAO)[number];
 
-/**
- * Questão de foto, preparada para a etapa da foto do aluno (L3). Ainda fora do tipo
- * `Questao` usado pelo app: o pacote só passa a aceitá-la quando o app tiver a captura.
- */
-export interface QuestaoFoto {
-  id: string;
-  tipo: 'foto';
-  enunciado: string;
-  /** O que o professor confere na foto. */
-  criterio: string;
-  explicacao: string;
-}
-
-/** Questões que a correção do servidor sabe tratar. */
-export type QuestaoAvaliavel = Questao | QuestaoFoto;
+/** Questões que a correção do servidor sabe tratar (todas, desde a etapa 5.4). */
+export type QuestaoAvaliavel = Questao;
 
 /** Avaliação do professor numa questão de foto. */
 export type Avaliacao = 'certa' | 'errada';

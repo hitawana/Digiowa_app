@@ -8,6 +8,7 @@ import { useEstadoApp } from '@/data/estado-app';
 import { useTheme } from '@/theme';
 
 import { ChromeTela } from '../chrome';
+import { FOTO_AGUARDANDO } from '../modulo/foto-questao';
 
 const LETRAS = 'ABCD';
 
@@ -30,9 +31,15 @@ export function Resultado() {
     if (q.tipo === 'multipla') {
       return { q, ok: v === q.gabarito, sua: typeof v === 'number' ? `${LETRAS[v]}) ${q.opcoes[v]}` : '—', gab: `${LETRAS[q.gabarito]}) ${q.opcoes[q.gabarito]}` };
     }
+    if (q.tipo === 'foto') {
+      // A nota da foto vem do professor depois do envio (L3).
+      const enviada = typeof v === 'string' && v !== '';
+      return { q, ok: false, foto: enviada, sua: enviada ? 'Foto tirada' : '—', gab: `O professor confere: ${q.criterio}` };
+    }
     return { q, ok: typeof v === 'string' && respostaAceita(q, v), sua: v ? String(v) : '—', gab: q.gabaritoTexto };
   });
   const nota = itens.filter((x) => x.ok).length;
+  const fotos = itens.filter((x) => 'foto' in x && x.foto).length;
   const pend = dados.pendencias.length;
 
   return (
@@ -40,6 +47,7 @@ export function Resultado() {
       <View style={{ gap: t.spacing[2] }}>
         <Text variant="mono">Nota</Text>
         <Text variant="titleXl" accessibilityRole="header">{`${nota} de ${itens.length}`}</Text>
+        {fotos ? <Text variant="small">{`${fotos === 1 ? '1 foto' : `${fotos} fotos`}: ${FOTO_AGUARDANDO.toLowerCase()}. A nota pode subir depois da avaliação.`}</Text> : null}
         <Text variant="small">{pend ? 'Ainda não enviado.' : 'Tudo enviado.'}</Text>
       </View>
       <View style={{ gap: t.spacing[3] }}>
@@ -50,11 +58,11 @@ export function Resultado() {
       </View>
       <View style={{ gap: t.spacing[3] }}>
         <Label>Gabarito</Label>
-        {itens.map(({ q, ok, sua, gab }, n) => (
+        {itens.map(({ q, ok, sua, gab, ...x }, n) => (
           <View key={q.id} style={{ gap: t.spacing[2], padding: t.spacing[4], borderWidth: t.border.strong, borderColor: t.colors.ink, backgroundColor: t.colors.surface }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <Text variant="monoStrong" tone="inkSoft">{`${n + 1}/${itens.length}`}</Text>
-              <Status kind={ok ? 'concluido' : 'errada'}>{ok ? 'Certa' : 'Errada'}</Status>
+              {'foto' in x && x.foto ? <Status kind="enviado">{FOTO_AGUARDANDO}</Status> : <Status kind={ok ? 'concluido' : 'errada'}>{ok ? 'Certa' : 'Errada'}</Status>}
             </View>
             <Text variant="body">
               <Text variant="bodyStrong">Sua: </Text>

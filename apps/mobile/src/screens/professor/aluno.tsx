@@ -1,4 +1,5 @@
 import type { Avaliacao, ItemCorrecao } from '@digiowa/contract';
+import { Image } from 'expo-image';
 import { useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { AccessibilityInfo, View } from 'react-native';
@@ -96,7 +97,20 @@ export function AlunoNaTurma() {
                           </View>
                           {ehFoto && (
                             <>
-                              <Text variant="mono">{`Arquivo: ${String(resp.respostas[q] ?? '—')}`}</Text>
+                              {typeof resp.respostas[q] === 'string' && String(resp.respostas[q]).startsWith('data:image/') ? (
+                                <View style={{ borderWidth: t.border.strong, borderColor: t.colors.ink, backgroundColor: t.colors.surface }}>
+                                  <Image
+                                    source={{ uri: String(resp.respostas[q]) }}
+                                    accessible
+                                    accessibilityRole="image"
+                                    accessibilityLabel={`Foto de ${f.aluno.nome} na questão ${i + 1}`}
+                                    contentFit="contain"
+                                    style={{ width: '100%', aspectRatio: 4 / 3 }}
+                                  />
+                                </View>
+                              ) : (
+                                <Text variant="small">Foto ainda não chegou.</Text>
+                              )}
                               <View style={{ flexDirection: 'row', gap: t.spacing[3], flexWrap: 'wrap' }}>
                                 <Button title="Marcar errada" variant="secondary" disabled={offline || ocupado} onPress={() => avaliar(resp.id_envio, q, 'errada')} />
                                 <Button title="Marcar certa" disabled={offline || ocupado} onPress={() => avaliar(resp.id_envio, q, 'certa')} />

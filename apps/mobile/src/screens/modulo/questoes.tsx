@@ -8,6 +8,8 @@ import { progresso, respondidas, salvarProgresso } from '@/data/aluno';
 import { useEstadoApp } from '@/data/estado-app';
 import { useTheme } from '@/theme';
 
+import { FotoDaQuestao } from './foto-questao';
+
 const LETRAS = 'ABCD';
 
 /** Questões: tudo é salvo no aparelho a cada resposta e vira pendência de envio (D2). */
@@ -75,6 +77,8 @@ export function Questoes({ m }: { m: Modulo }) {
                 );
               })}
             </View>
+          ) : q.tipo === 'foto' ? (
+            <FotoDaQuestao n={n + 1} valor={p.respostas[q.id]} onFoto={(dados) => salvar(q.id, dados)} />
           ) : (
             <TextField
               label="Sua resposta"

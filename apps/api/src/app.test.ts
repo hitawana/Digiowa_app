@@ -154,7 +154,7 @@ test('painel da turma: contagens por estado, acesso do aluno e lista de pacotes'
 });
 
 test('nota calculada no servidor; foto fica pendente até a avaliação do professor', async () => {
-  // Pacote com questão de foto gravado direto: o upload ainda recusa esse tipo até a etapa da foto no app.
+  // Pacote com questão de foto (aceita no contrato desde a etapa 5.4).
   const conteudo = {
     ...modulo, versao: 2,
     questoes: [
@@ -167,7 +167,8 @@ test('nota calculada no servidor; foto fica pendente até a avaliação do profe
   await banco.query('INSERT INTO pacotes (modulo_id, versao, titulo, sha256, tamanho_bytes, conteudo, enviado_por) VALUES ($1, 2, $2, $3, $4, $5, $6)', [
     'lpoo-2-3', modulo.titulo, createHash('sha256').update(texto).digest('hex'), texto.length, texto, profId,
   ]);
-  const r = { versao_contrato: 1, id_envio: 'n1', aluno: { turma: 'JDI 2026', matricula: 'JDI-12' }, modulo: { id: 'lpoo-2-3', versao: 2 }, tipo: 'questao', respostas: { q1: 1, q2: ' PUSH ', q3: 'foto-1.jpg' }, finalizada: true, criado_em: '2026-12-14T10:00:00Z' };
+  const r = { versao_contrato: 1, id_envio: 'n1', aluno: { turma: 'JDI 2026', matricula: 'JDI-12' }, modulo: { id: 'lpoo-2-3', versao: 2 }, tipo: 'questao', respostas: { q1: 1, q2: ' PUSH ', q3: 'data:image/jpeg;base64,AAAA' }, finalizada: true, criado_em: '2026-12-14T10:00:00Z' };
+  assert.equal((await req('POST', '/respostas', { ...r, respostas: { ...r.respostas, q3: 'foto-1.jpg' } }, tokenAluno)).status, 422, 'foto precisa ser imagem em data URL');
   const env = await req('POST', '/respostas', r, tokenAluno);
   assert.deepEqual([env.body.nota.acertos, env.body.nota.total, env.body.nota.pendentes, env.body.nota.itens.q3], [2, 3, 1, 'pendente']);
   assert.equal((await req('PUT', '/respostas/n1/avaliacoes/q1', { resultado: 'certa' }, tokenProf)).status, 422, 'múltipla usa o gabarito');

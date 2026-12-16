@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import {
   corrigir,
+  fotoDaRespostaValida,
   isAvaliacao,
   isRespostaEnviada,
   lerPacote,
@@ -480,6 +481,9 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     // Nota pelo gabarito do pacote da mesma versão; foto fica pendente até a avaliação do professor.
     const [antes] = await db.query<{ avaliacoes: Record<string, Avaliacao> }>('SELECT avaliacoes FROM respostas WHERE id_envio = $1 AND aluno_id = $2', [r.id_envio, s.id]);
     const questoes = r.tipo === 'questao' ? await questoesDoPacote(r.modulo.id, r.modulo.versao) : null;
+    // Foto da questão de foto (5.4): imagem em data URL, até LIMITE_FOTO_RESPOSTA.
+    const fotoRuim = questoes?.find((q) => q.tipo === 'foto' && r.respostas[q.id] !== undefined && r.respostas[q.id] !== '' && !fotoDaRespostaValida(r.respostas[q.id]));
+    if (fotoRuim) return c.json({ erro: `Foto da questão ${fotoRuim.id} precisa ser JPEG, PNG ou WebP de até 1,1 MB.` }, 422);
     const correcao = questoes ? corrigir(questoes, r.respostas, antes?.avaliacoes ?? {}) : null;
     const [row] = await db.query<{ novo: boolean }>(
       `INSERT INTO respostas (id_envio, aluno_id, modulo_id, versao, tipo, respostas, finalizada, criado_em, correcao) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)

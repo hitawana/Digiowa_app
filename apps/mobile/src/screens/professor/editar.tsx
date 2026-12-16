@@ -29,6 +29,7 @@ function falta(m: Modulo): string {
   for (const [i, q] of m.questoes.entries()) {
     if (vazio(q.enunciado)) return `Preencha o enunciado da questão ${i + 1}.`;
     if (q.tipo === 'multipla' && q.opcoes.some(vazio)) return `Preencha todas as alternativas da questão ${i + 1}.`;
+    if (q.tipo === 'foto' && vazio(q.criterio)) return `Escreva o que você confere na foto da questão ${i + 1}.`;
     if (q.tipo === 'pratica' && (vazio(q.gabaritoTexto) || !q.aceitas.some((a) => !vazio(a)))) return `Preencha gabarito e respostas aceitas da questão ${i + 1}.`;
   }
   return '';
@@ -167,7 +168,7 @@ export function EditarModulo() {
 
       {m.questoes.map((q, i) => (
         <View key={q.id} style={{ gap: t.spacing[3] }}>
-          <Text variant="label" accessibilityRole="header">{`Questão ${i + 1} · ${q.tipo === 'multipla' ? 'múltipla escolha' : 'resposta curta'}`}</Text>
+          <Text variant="label" accessibilityRole="header">{`Questão ${i + 1} · ${q.tipo === 'multipla' ? 'múltipla escolha' : q.tipo === 'foto' ? 'foto' : 'resposta curta'}`}</Text>
           <TextField label="Enunciado" accessibilityLabel={`Enunciado da questão ${i + 1}`} multiline value={q.enunciado} onChangeText={(x) => mudarQuestao(i, (d) => void (d.enunciado = x))} />
           {q.tipo === 'multipla' ? (
             <>
@@ -192,6 +193,14 @@ export function EditarModulo() {
                 }}
               />
             </>
+          ) : q.tipo === 'foto' ? (
+            <TextField
+              label="O que você confere na foto"
+              accessibilityLabel={`O que você confere na foto da questão ${i + 1}`}
+              multiline
+              value={q.criterio}
+              onChangeText={(x) => mudarQuestao(i, (d) => void ((d as typeof q).criterio = x))}
+            />
           ) : (
             <>
               <TextField label="Gabarito mostrado ao aluno" accessibilityLabel={`Gabarito da questão ${i + 1}`} value={q.gabaritoTexto} onChangeText={(x) => mudarQuestao(i, (d) => void ((d as typeof q).gabaritoTexto = x))} />
