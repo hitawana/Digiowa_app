@@ -45,3 +45,6 @@ example
 # Pastas nativas geradas pelo prebuild (CNG): recriadas por "expo run:android"
 /android
 /ios
+
+# Config Firebase (fora do Git)
+google-services.json
