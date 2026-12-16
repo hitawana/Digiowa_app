@@ -74,6 +74,7 @@ export function TextField({ label, help, error, disabled, prefix, code, onFocus,
               borderColor: disabled ? c.lineStrong : error ? c.danger : c.ink,
               backgroundColor: disabled ? c.surfaceSunken : c.surface,
               color: disabled ? c.inkSoft : c.ink,
+              ...(input.multiline ? { paddingVertical: t.spacing[3], textAlignVertical: 'top' as const } : null),
               // Foco: sombra dura + anel de foco (marrom), como no protótipo.
               boxShadow: focused ? `${t.shadows.hard}, ${t.shadows.focus}` : undefined,
             },

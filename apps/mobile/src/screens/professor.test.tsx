@@ -1,16 +1,20 @@
 import { fireEvent, screen } from '@testing-library/react-native';
 import { useEffect } from 'react';
 
-import { memoria, rotas, servidorMock } from '../../test/mocks';
+import { memoria, params, rotas, servidorMock } from '../../test/mocks';
 import { renderTela } from '../../test/render';
 
 jest.mock('expo-router', () => {
   const m = require('../../test/mocks');
-  return { router: { ...m.rotas, dismissAll: jest.fn(), dismissTo: jest.fn() }, useLocalSearchParams: () => m.params };
+  return { router: { ...m.rotas, dismissAll: jest.fn(), dismissTo: jest.fn() }, useLocalSearchParams: () => m.params, useFocusEffect: jest.fn() };
 });
 jest.mock('@/data/armazenamento', () => require('../../test/mocks').armazenamentoMock);
+// Galeria do sistema (react-native-image-picker) trocada por uma foto pequena já reduzida.
+jest.mock('@/data/foto', () => ({ escolherFotoDaGaleria: jest.fn(async () => ({ ok: true, dados: 'data:image/jpeg;base64,AAAA', bytes: 3 })) }));
 
 import { useEstadoApp } from '@/data/estado-app';
+import { MODULOS } from '@/data/fixtures/modulos';
+import { EditarModulo } from '@/screens/professor/editar';
 import { EntrarProfessor } from '@/screens/professor/entrar';
 import { PainelTurma } from '@/screens/professor/painel';
 
@@ -25,6 +29,8 @@ const API: Record<string, unknown> = {
     { matricula: 'JDI-12', nome: 'Ana', acesso: 'ativo', estado: 'recebido', nota: { acertos: 2, total: 3, pendentes: 1, itens: {} } },
     { matricula: 'JDI-13', nome: 'Bruno', acesso: 'nunca_acessou', estado: 'nunca_acessou', nota: null },
   ],
+  [`/pacotes/${MODULOS[0].id}/1.json`]: { manifesto: { formato: 1, modulo_id: MODULOS[0].id, versao: 1 }, conteudo: MODULOS[0] },
+  '/pacotes': { ok: true },
 };
 // Cliente da API simulado (o mock global de '@/data/servidor' vem de test/setup-nativos.ts).
 beforeEach(() => {
@@ -69,5 +75,55 @@ describe('Professor', () => {
     expect(screen.getByLabelText('JDI-12, Ana, Recebido, nota 2 de 3')).toBeTruthy();
     expect(screen.getByLabelText('Recebido: 1')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Ninguém faltando/ })).toBeDisabled();
+  });
+
+  it('P5: rascunho fica no aparelho e enviar publica a versão seguinte validada', async () => {
+    memoria.set('prof.sessao', { token: 'tk', nome: 'Prof. Ana', email: 'a@b' });
+    Object.assign(params, { modulo: MODULOS[0].id, versao: '1' });
+    await renderTela(<Online><EditarModulo /></Online>);
+    await fireEvent.changeText(await screen.findByLabelText('Título'), 'Título corrigido');
+    await fireEvent.press(screen.getByRole('button', { name: 'Salvar para editar depois' }));
+    expect(memoria.get(`prof.rascunho.${MODULOS[0].id}`)).toMatchObject({ base: 1, modulo: { titulo: 'Título corrigido' } });
+
+    await fireEvent.changeText(screen.getByLabelText('Questão 1, alternativa A'), '');
+    await fireEvent.press(screen.getByRole('button', { name: 'Enviar nova versão (v2)' }));
+    expect(screen.getByText(/Preencha todas as alternativas da questão 1/)).toBeTruthy();
+    expect(servidorMock.chamar).not.toHaveBeenCalledWith('POST', '/pacotes', expect.anything(), 'tk');
+
+    await fireEvent.changeText(screen.getByLabelText('Questão 1, alternativa A'), 'Opção corrigida');
+    await fireEvent.press(screen.getByRole('button', { name: 'Enviar nova versão (v2)' }));
+    await screen.findByRole('button', { name: 'Enviar nova versão (v2)' });
+    const envio = servidorMock.chamar.mock.calls.find((c) => c[1] === '/pacotes');
+    expect(envio?.[2]).toMatchObject({ manifesto: { formato: 1, modulo_id: MODULOS[0].id, versao: 2 }, conteudo: { titulo: 'Título corrigido', versao: 2 } });
+    expect(memoria.has(`prof.rascunho.${MODULOS[0].id}`)).toBe(false);
+  });
+
+  it('P5: apagar ao sair da conta limpa todos os rascunhos do aparelho', () => {
+    const { apagarRascunhos, salvarRascunho, temRascunho } = require('@/data/rascunhos');
+    salvarRascunho('x', { modulo: MODULOS[0], base: 1, salvoEm: '' });
+    expect(temRascunho('x')).toBe(true);
+    apagarRascunhos();
+    expect(temRascunho('x')).toBe(false);
+    expect(memoria.has('prof.rascunho.x')).toBe(false);
+  });
+
+  it('P5: foto na unidade com local pelos botões, descrição obrigatória e envio dentro do pacote', async () => {
+    memoria.set('prof.sessao', { token: 'tk', nome: 'Prof. Ana', email: 'a@b' });
+    Object.assign(params, { modulo: MODULOS[0].id, versao: '1' });
+    await renderTela(<Online><EditarModulo /></Online>);
+    await fireEvent.press(await screen.findByRole('button', { name: 'Adicionar foto à unidade 1' }));
+    expect(await screen.findByText('Local atual: Depois do texto.')).toBeTruthy();
+    await fireEvent.press(screen.getByRole('button', { name: 'Mover a foto da unidade 1 para cima' }));
+    expect(screen.getByText('Local atual: Antes do texto.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Mover a foto da unidade 1 para cima' })).toBeDisabled();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Enviar nova versão (v2)' }));
+    expect(screen.getByText(/Escreva a descrição de cada foto/)).toBeTruthy();
+
+    await fireEvent.changeText(screen.getByLabelText('Descrição da foto da unidade 1'), 'Placa-mãe com processador e memória');
+    await fireEvent.press(screen.getByRole('button', { name: 'Enviar nova versão (v2)' }));
+    await screen.findByRole('button', { name: 'Enviar nova versão (v2)' });
+    const envio = servidorMock.chamar.mock.calls.find((c) => c[1] === '/pacotes');
+    expect(envio?.[2].conteudo.aula.unidades[0].imagem).toEqual({ dados: 'data:image/jpeg;base64,AAAA', descricao: 'Placa-mãe com processador e memória', posicao: 'antes_do_texto' });
   });
 });

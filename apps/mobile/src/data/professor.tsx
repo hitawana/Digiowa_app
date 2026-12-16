@@ -2,6 +2,7 @@ import type { AcessoAluno, Avaliacao, Correcao, EstadoNaLiberacao } from '@digio
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { apagar, gravar, ler } from './armazenamento';
+import { apagarRascunhos } from './rascunhos';
 import { chamar, ErroEnvio } from './servidor';
 
 /** Respostas da API do professor (apps/api, 5.3). */
@@ -76,6 +77,8 @@ export function ProfessorProvider({ children }: { children: ReactNode }) {
   const sairProf = useCallback(() => {
     setSessao(null);
     apagar('prof.sessao');
+    // Rascunho do editor é só deste aparelho e desta conta: sair apaga (decisão de 14/12).
+    apagarRascunhos();
   }, []);
 
   const api = useCallback(

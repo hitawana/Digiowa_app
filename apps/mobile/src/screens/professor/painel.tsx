@@ -1,6 +1,6 @@
 import type { EstadoNaLiberacao } from '@digiowa/contract';
-import { router } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
 import { AccessibilityInfo, View } from 'react-native';
 
 import { Button, Card, CardBody, CardHeader, CardTitle, Meta, Screen, Segmented, StateBlock, Text } from '@/components';
@@ -36,6 +36,16 @@ export function PainelTurma() {
   const offline = rede === 'offline';
 
   useEffect(() => setFiltro('todos'), [lib?.id]);
+
+  // A tela fica montada embaixo de Módulos: ao voltar (por exemplo, depois de liberar), busca de novo.
+  const { recarregar: recLibs } = libs;
+  const { recarregar: recAlunos } = alunos;
+  useFocusEffect(
+    useCallback(() => {
+      recLibs();
+      recAlunos();
+    }, [recLibs, recAlunos]),
+  );
 
   const reenviar = async () => {
     if (!lib || reenviando) return;

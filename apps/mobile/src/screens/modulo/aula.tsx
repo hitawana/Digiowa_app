@@ -7,7 +7,9 @@ import { progresso, salvarProgresso } from '@/data/aluno';
 import { useEstadoApp } from '@/data/estado-app';
 import { useTheme } from '@/theme';
 
-/** Aula: unidade curta com título, texto, esquema e destaque; Anterior / Próxima. */
+import { FotoDaAula } from './foto-aula';
+
+/** Aula: unidade curta com título, texto, foto, esquema e destaque; Anterior / Próxima. */
 export function Aula({ m }: { m: Modulo }) {
   const t = useTheme();
   const c = t.colors;
@@ -33,7 +35,9 @@ export function Aula({ m }: { m: Modulo }) {
         <Text variant="title" accessibilityRole="header">
           {u.titulo}
         </Text>
+        {u.imagem?.posicao === 'antes_do_texto' && <FotoDaAula imagem={u.imagem} />}
         <Text variant="body">{u.texto}</Text>
+        {u.imagem?.posicao === 'depois_do_texto' && <FotoDaAula imagem={u.imagem} />}
         {u.esquema && (
           <View
             accessible
@@ -54,6 +58,7 @@ export function Aula({ m }: { m: Modulo }) {
             ))}
           </View>
         )}
+        {u.imagem?.posicao === 'depois_do_esquema' && <FotoDaAula imagem={u.imagem} />}
         {u.destaque && (
           <View style={{ borderLeftWidth: t.border.rule, borderLeftColor: c.accent, paddingLeft: t.spacing[3] }}>
             <Text variant="bodyStrong">{u.destaque}</Text>

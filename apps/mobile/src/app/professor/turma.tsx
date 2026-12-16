@@ -1,5 +1,10 @@
+import { ExigeSessaoProf } from '@/screens/professor/exige-sessao';
 import { PainelTurma } from '@/screens/professor/painel';
 
 export default function Rota() {
-  return <PainelTurma />;
+  return (
+    <ExigeSessaoProf>
+      <PainelTurma />
+    </ExigeSessaoProf>
+  );
 }

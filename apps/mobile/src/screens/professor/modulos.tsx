@@ -1,10 +1,11 @@
-import { router } from 'expo-router';
-import { useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { AccessibilityInfo, View } from 'react-native';
 
 import { Button, Card, CardActions, CardBody, CardHeader, CardTitle, Dialog, Meta, Screen, StateBlock, Tag, Text } from '@/components';
 import { useEstadoApp } from '@/data/estado-app';
 import { useDadosProf, useProfessor, type LiberacaoTurma, type PacotePublicado } from '@/data/professor';
+import { temRascunho } from '@/data/rascunhos';
 import { useTheme } from '@/theme';
 
 import { ChromeTela } from '../chrome';
@@ -22,6 +23,18 @@ export function ModulosProfessor() {
   const [liberando, setLiberando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const offline = rede === 'offline';
+  const [, setTique] = useState(0);
+
+  // Ao voltar do editor: versão nova publicada e rascunho salvo ou apagado.
+  const { recarregar: recPacotes } = pacotes;
+  const { recarregar: recLibs } = libs;
+  useFocusEffect(
+    useCallback(() => {
+      recPacotes();
+      recLibs();
+      setTique((n) => n + 1);
+    }, [recPacotes, recLibs]),
+  );
 
   // Última versão de cada módulo (a API devolve em ordem de módulo e versão decrescente).
   const ultimas = (pacotes.dados ?? []).filter((p, i, l) => l.findIndex((x) => x.modulo_id === p.modulo_id) === i);
@@ -56,6 +69,7 @@ export function ModulosProfessor() {
         ultimas.map((p) => {
           const v = liberada(p.modulo_id);
           const situ = !v ? 'Não liberado' : v < p.versao ? `Liberado v${v} · v${p.versao} não liberada` : `Liberado v${v}`;
+          const rasc = temRascunho(p.modulo_id);
           return (
             <Card key={p.modulo_id}>
               <CardHeader>
@@ -65,13 +79,25 @@ export function ModulosProfessor() {
                 <CardTitle>{p.titulo}</CardTitle>
                 <View style={{ flexDirection: 'row', gap: t.spacing[2] }}>
                   <Tag>{`v${p.versao}`}</Tag>
-                  <Tag variant="area">Publicado</Tag>
+                  {rasc ? <Tag>Rascunho</Tag> : <Tag variant="area">Publicado</Tag>}
                 </View>
-                {v < p.versao && (
-                  <CardActions>
-                    <Button title="Liberar para a turma" disabled={offline || !turma} onPress={() => setConfirmar(p)} accessibilityLabel={`Liberar ${p.titulo} versão ${p.versao} para a turma`} />
-                  </CardActions>
-                )}
+                <CardActions>
+                  <Button
+                    title="Editar"
+                    variant="secondary"
+                    accessibilityLabel={`Editar ${p.titulo}`}
+                    onPress={() => router.push({ pathname: '/professor/editar', params: { modulo: p.modulo_id, versao: String(p.versao) } })}
+                  />
+                  {v < p.versao && (
+                    <Button
+                      title="Liberar para a turma"
+                      disabled={offline || !turma || rasc}
+                      onPress={() => setConfirmar(p)}
+                      accessibilityLabel={`Liberar ${p.titulo} versão ${p.versao} para a turma`}
+                    />
+                  )}
+                </CardActions>
+                {rasc ? <Text variant="small">Há um rascunho salvo neste aparelho. Envie a nova versão antes de liberar.</Text> : null}
               </CardBody>
             </Card>
           );

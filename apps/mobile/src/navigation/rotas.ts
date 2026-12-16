@@ -20,7 +20,8 @@ export type Rota =
   | 'prof-turma'
   | 'prof-turmas'
   | 'prof-aluno'
-  | 'prof-modulos';
+  | 'prof-modulos'
+  | 'prof-editar';
 
 export interface ConfigRota {
   /** Título da barra (TITULOS). Módulo, pastas e disciplina mostram o nome real na Fase 2. */
@@ -75,5 +76,15 @@ export const ROTAS: Record<Rota, ConfigRota> = {
   },
   'prof-turmas': { titulo: 'Trocar de turma', esquerda: 'voltar', chrome: true, aa: true, segue: [{ rota: 'prof-turma', rotulo: 'Escolher turma' }] },
   'prof-aluno': { titulo: 'Aluno', esquerda: 'voltar', chrome: true, aa: true, segue: [] },
-  'prof-modulos': { titulo: 'Módulos', esquerda: 'voltar', chrome: true, aa: true, segue: [{ rota: 'prof-turma', rotulo: 'Liberar' }] },
+  'prof-modulos': {
+    titulo: 'Módulos',
+    esquerda: 'voltar',
+    chrome: true,
+    aa: true,
+    segue: [
+      { rota: 'prof-editar', rotulo: 'Editar' },
+      { rota: 'prof-turma', rotulo: 'Liberar' },
+    ],
+  },
+  'prof-editar': { titulo: 'Editar módulo', esquerda: 'voltar', chrome: true, aa: true, segue: [{ rota: 'prof-modulos', rotulo: 'Enviar nova versão' }] },
 };
