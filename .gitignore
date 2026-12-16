@@ -10,3 +10,6 @@ build/
 npm-debug.*
 .fase0/
 .dados/
+
+# Planejamento local: nunca versionar
+docs/planejamento-fases.md
