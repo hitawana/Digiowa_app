@@ -11,6 +11,7 @@ import { dadosDeExemplo, dadosVazios, moduloPorId, partes, type DadosAluno } fro
 import { apagar, gravar, ler } from './armazenamento';
 import { MODULOS, PACOTES_INICIAIS } from './fixtures/modulos';
 import type { Turma } from './fixtures/turmas';
+import { obterTokenPush, useGatilhoPush } from './push';
 import { useRedeReal } from './rede-real';
 import * as repo from './repositorio';
 import { baixarPacote, buscarComandos, enviarRecibo, enviarResposta, entrarNaApi, ErroEnvio, indicaInstabilidade, registrarAparelho, sairNaApi, sha256 } from './servidor';
@@ -180,8 +181,9 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
     [tokenAtual, tratarErroApi],
   );
 
-  // Pergunta à API pelos comandos (o push da Fase 6 só vai adiantar esse momento).
+  // Pergunta à API pelos comandos; o push (Fase 6) só adianta esse momento.
   const [tiqueSync, setTiqueSync] = useState(0);
+  useGatilhoPush(useCallback(() => setTiqueSync((n) => n + 1), []));
   // Só a passagem offline ↔ conectado dispara a busca (instável não reinicia o ciclo).
   const conectado = rede !== 'offline';
   useEffect(() => {
@@ -191,9 +193,12 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
       try {
         const token = await garantirToken();
         if (!token || !vivo) return;
-        if (!ler(`aparelho.${aluno}`, false)) {
-          await registrarAparelho(token, instalacao, Platform.OS);
-          gravar(`aparelho.${aluno}`, true);
+        // Registra o aparelho na 1ª vez e de novo quando o token de push muda (a marca guarda o token enviado).
+        const tokenPush = await obterTokenPush();
+        const enviado = ler<string | boolean | null>(`aparelho.${aluno}`, null);
+        if (!enviado || (tokenPush && enviado !== tokenPush)) {
+          await registrarAparelho(token, instalacao, Platform.OS, tokenPush);
+          gravar(`aparelho.${aluno}`, tokenPush ?? true);
         }
         const locais = new Map(repo.listarComandos().map((c) => [c.cmd.id_comando, c]));
         let novos = 0;
@@ -215,7 +220,7 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
         if (indicaInstabilidade(e) && redeAtual.current !== 'offline') setInstavel(true);
       }
     })();
-    // Sem push ainda: confere de novo a cada minuto enquanto houver rede.
+    // Rede de segurança do push (aviso perdido ou permissão negada): confere de novo a cada minuto.
     const tm = setTimeout(() => setTiqueSync((n) => n + 1), 60_000);
     return () => {
       vivo = false;

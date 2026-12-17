@@ -73,7 +73,9 @@ export interface LoginAluno {
   aluno: { nome: string; matricula: string };
 }
 export const entrarNaApi = (turma: string, matricula: string) => chamar<LoginAluno>('POST', '/aluno/login', { turma, matricula });
-export const registrarAparelho = (token: string, instalacao: string, plataforma: string) => chamar('POST', '/aparelhos', { instalacao, plataforma }, token);
+/** token_push null = sem permissão ou sem token ainda (a API mantém o último que recebeu). */
+export const registrarAparelho = (token: string, instalacao: string, plataforma: string, tokenPush: string | null = null) =>
+  chamar('POST', '/aparelhos', { instalacao, plataforma, token_push: tokenPush }, token);
 
 /** Comandos pendentes do aparelho (sem push: o app pergunta quando tem rede). Só os válidos pelo contrato. */
 export async function buscarComandos(token: string, instalacao: string): Promise<BaixarPacoteCommand[]> {
