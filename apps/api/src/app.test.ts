@@ -14,6 +14,8 @@ import type { MensagemPush } from './push.ts';
 let banco: Banco;
 let app: ReturnType<typeof criarApp>;
 const pushes: MensagemPush[] = [];
+/** Resposta do Expo Push falso: null = ok. */
+let erroPush: string | null = null;
 let tokenAdmin = '';
 let tokenProf = '';
 let tokenAluno = '';
@@ -40,7 +42,7 @@ before(async () => {
   assert.deepEqual(await migrar(banco), ['001_inicial', '002_perfis', '003_acompanhamento']);
   assert.deepEqual(await migrar(banco), [], 'migração não roda duas vezes');
   await banco.query("INSERT INTO administradores (email, nome, senha_hash) VALUES ('admin@escola.test', 'Adm', $1)", [hashSenha('senha-admin')]);
-  app = criarApp({ banco, segredo: 'teste', urlPublica: 'http://10.0.2.2:3333', push: { enviar: async (m) => (pushes.push(...m), m.map(() => ({ ok: true as const }))) } });
+  app = criarApp({ banco, segredo: 'teste', urlPublica: 'http://10.0.2.2:3333', push: { enviar: async (m) => (pushes.push(...m), m.map(() => (erroPush ? { ok: false as const, erro: erroPush } : { ok: true as const }))) } });
 });
 after(() => banco.fechar());
 
@@ -116,6 +118,7 @@ test('liberação gera o comando baixar_pacote v1, envia push e o aparelho busca
   assert.equal(cmds[0].pacote.url, 'http://10.0.2.2:3333/pacotes/lpoo-2-3/1.json');
   assert.equal(cmds[0].pacote.sha256, createHash('sha256').update(pacote).digest('hex'));
   assert.deepEqual(pushes[0].data, { ...cmds[0] });
+  assert.deepEqual([pushes[0].title, pushes[0].body, pushes[0].channelId], ['Módulo novo disponível', 'Estruturas de dados', 'modulos']);
 });
 
 test('recibo do aparelho aparece para o professor; reenvio só para quem não terminou', async () => {
@@ -186,4 +189,25 @@ test('sem o vínculo o professor perde o acesso à turma', async () => {
   assert.equal((await req('DELETE', `/admin/vinculos/${profId}/${turmaId}`, undefined, tokenAdmin)).status, 200);
   assert.equal((await req('GET', `/turmas/${turmaId}/respostas`, undefined, tokenProf)).status, 404);
   assert.equal((await req('GET', '/liberacoes/1/recibos', undefined, tokenProf)).body.length, 0);
+});
+
+// Por último: registra um 2º aparelho na turma, o que mudaria as contagens dos testes anteriores.
+test('push só vai para aparelho com sessão ativa; DeviceNotRegistered apaga o token', async () => {
+  await req('POST', '/admin/vinculos', { professor_id: profId, turma_id: turmaId }, tokenAdmin); // o teste anterior desfez o vínculo
+  const bruno = (await req('POST', '/aluno/login', { turma: 'JDI 2026', matricula: 'JDI-13' })).body.token;
+  await req('POST', '/aparelhos', { instalacao: 'inst-2', plataforma: 'android', token_push: 'ExponentPushToken[bruno]' }, bruno);
+  // Saiu da conta: o comando continua pendente, mas o aviso não sai.
+  assert.equal((await req('POST', '/aluno/sair', { instalacao: 'inst-2' }, bruno)).status, 200);
+  assert.equal((await req('POST', '/liberacoes/1/reenviar', undefined, tokenProf)).body.push_enviados, 0);
+  assert.equal(pushes.filter((p) => p.to === 'ExponentPushToken[bruno]').length, 0);
+  // Entrou de novo, mas o token não vale mais na Expo.
+  await req('POST', '/aparelhos', { instalacao: 'inst-2', plataforma: 'android', token_push: 'ExponentPushToken[bruno]' }, bruno);
+  erroPush = 'DeviceNotRegistered';
+  try {
+    assert.equal((await req('POST', '/liberacoes/1/reenviar', undefined, tokenProf)).body.push_enviados, 0);
+  } finally {
+    erroPush = null;
+  }
+  const [ap] = await banco.query<{ token_push: string | null }>("SELECT token_push FROM aparelhos WHERE instalacao = 'inst-2'");
+  assert.equal(ap.token_push, null);
 });

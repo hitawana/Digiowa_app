@@ -7,6 +7,8 @@ export interface MensagemPush {
   data: Record<string, unknown>;
   title?: string;
   body?: string;
+  /** Canal Android criado pelo app ("modulos"). */
+  channelId?: string;
 }
 export type ResultadoPush = { ok: true } | { ok: false; erro: string };
 export interface EnviadorPush {
@@ -22,9 +24,10 @@ export const expoPush = (accessToken?: string): EnviadorPush => ({
         headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) },
         body: JSON.stringify(msgs.map((m) => ({ ...m, priority: 'high', _contentAvailable: true }))),
       });
-      const body = (await res.json()) as { data?: { status: string; message?: string }[] };
+      const body = (await res.json()) as { data?: { status: string; message?: string; details?: { error?: string } }[] };
       if (!res.ok || !Array.isArray(body.data)) return msgs.map(() => ({ ok: false, erro: `Expo Push respondeu ${res.status}` }));
-      return body.data.map((t) => (t.status === 'ok' ? { ok: true } : { ok: false, erro: t.message ?? 'erro' }));
+      // O código do erro (ex.: DeviceNotRegistered) vem em details.error; a mensagem é só texto.
+      return body.data.map((t) => (t.status === 'ok' ? { ok: true } : { ok: false, erro: t.details?.error ?? t.message ?? 'erro' }));
     } catch (e) {
       return msgs.map(() => ({ ok: false, erro: e instanceof Error ? e.message : String(e) }));
     }

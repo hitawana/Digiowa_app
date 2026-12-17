@@ -270,18 +270,28 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     }
   };
 
-  /** Envia o push dos comandos ainda não disponíveis e guarda o resultado (recibo de entrega do push). */
+  /**
+   * Envia o push dos comandos ainda não disponíveis e guarda o resultado (recibo de entrega do push).
+   * Só para aparelhos com sessão ativa; o aviso é visível (título e corpo) para chegar com o app fechado.
+   */
   const enviarPush = async (liberacaoId: number) => {
-    const pend = await db.query<{ id_comando: string; payload: BaixarPacoteCommand; token_push: string }>(
-      `SELECT c.id_comando, c.payload, ap.token_push FROM comandos c JOIN aparelhos ap ON ap.id = c.aparelho_id
-       WHERE c.liberacao_id = $1 AND c.estado <> 'disponivel' AND ap.token_push IS NOT NULL`,
+    const pend = await db.query<{ id_comando: string; payload: BaixarPacoteCommand; token_push: string; aparelho_id: number; titulo: string }>(
+      `SELECT c.id_comando, c.payload, ap.token_push, ap.id AS aparelho_id, p.titulo
+       FROM comandos c JOIN aparelhos ap ON ap.id = c.aparelho_id
+       JOIN liberacoes l ON l.id = c.liberacao_id JOIN pacotes p ON p.id = l.pacote_id
+       WHERE c.liberacao_id = $1 AND c.estado <> 'disponivel' AND ap.token_push IS NOT NULL
+         AND ap.sessao_ativa AND (ap.sessao_expira_em IS NULL OR ap.sessao_expira_em > now())`,
       [liberacaoId],
     );
-    const res = await push.enviar(pend.map((p) => ({ to: p.token_push, data: { ...p.payload } })));
+    const res = await push.enviar(
+      pend.map((p) => ({ to: p.token_push, title: 'Módulo novo disponível', body: p.titulo, channelId: 'modulos', data: { ...p.payload } })),
+    );
     let enviados = 0;
     for (const [i, p] of pend.entries()) {
       const r = res[i] ?? { ok: false, erro: 'sem resposta' };
       if (r.ok) enviados += 1;
+      // Token que a Expo não reconhece mais (app desinstalado ou token trocado): apaga para não insistir.
+      else if (r.erro === 'DeviceNotRegistered') await db.query('UPDATE aparelhos SET token_push = NULL, atualizado_em = now() WHERE id = $1 AND token_push = $2', [p.aparelho_id, p.token_push]);
       await db.query(
         `UPDATE comandos SET tentativas_push = tentativas_push + 1, push_enviado_em = CASE WHEN $2 THEN now() ELSE push_enviado_em END, push_erro = $3, atualizado_em = now() WHERE id_comando = $1`,
         [p.id_comando, r.ok, r.ok ? null : r.erro],
