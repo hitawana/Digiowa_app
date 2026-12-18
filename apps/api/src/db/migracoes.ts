@@ -124,6 +124,18 @@ export const MIGRACOES: { nome: string; sql: string }[] = [
       WHERE EXISTS (SELECT 1 FROM aparelhos ap WHERE ap.aluno_id = alunos.id)
     `,
   },
+  {
+    // Fase 7 (7.2): falhas de login por conta ("papel:email") e bloqueio temporário.
+    nome: '004_tentativas_login',
+    sql: `
+    CREATE TABLE tentativas_login (
+      chave TEXT PRIMARY KEY,
+      falhas INTEGER NOT NULL DEFAULT 0,
+      bloqueado_ate TIMESTAMPTZ,
+      atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+    `,
+  },
 ];
 
 export async function migrar(b: Banco): Promise<string[]> {

@@ -16,6 +16,8 @@ import {
   type QuestaoAvaliavel,
 } from '@digiowa/contract';
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { secureHeaders } from 'hono/secure-headers';
 
 import { conferirSenha, emitirToken, exigir, hashSenha, type Sessao } from './auth.ts';
 import type { Banco } from './db/banco.ts';
@@ -41,6 +43,17 @@ const ACESSO = `CASE WHEN a.primeiro_acesso_em IS NULL THEN 'nunca_acessou'
 
 type Env = { Variables: { sessao: Sessao } };
 
+/** Login de Professor e Administrativo: falhas seguidas que bloqueiam e duração do bloqueio. */
+export const LOGIN_MAX_FALHAS = 4;
+export const LOGIN_BLOQUEIO_MIN = 15;
+/** Hash de uma senha qualquer: e-mail inexistente custa o mesmo tempo que senha errada. */
+const HASH_FALSO = hashSenha('conta-inexistente');
+
+/** Tamanho máximo do corpo por rota (bytes). O pacote e a resposta com foto são os únicos grandes. */
+const KB = 1024;
+const limiteDoCorpo = (metodo: string, caminho: string) =>
+  metodo === 'POST' && caminho === '/pacotes' ? 6 * KB * KB : metodo === 'POST' && caminho === '/respostas' ? 2 * KB * KB : 100 * KB;
+
 export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
   const app = new Hono<Env>();
   const admin = exigir('admin', segredo);
@@ -61,6 +74,21 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     return c.json({ erro: 'Erro interno.' }, 500);
   });
 
+  // Cabeçalhos de segurança (nosniff, X-Frame-Options, Referrer-Policy, HSTS quando houver HTTPS)
+  // e nenhuma resposta guardada em cache: quase todas carregam token ou dados de alunos.
+  app.use(secureHeaders());
+  app.use(async (c, next) => {
+    await next();
+    c.header('Cache-Control', 'no-store');
+  });
+  // Corpo grande é recusado antes de ser lido inteiro.
+  app.use((c, next) =>
+    bodyLimit({
+      maxSize: limiteDoCorpo(c.req.method, c.req.path),
+      onError: (c) => c.json({ erro: 'Conteúdo maior que o permitido.' }, 413),
+    })(c, next),
+  );
+
   app.get('/health', async (c) => {
     await db.query('SELECT 1');
     return c.json({ status: 'ok', versao_contrato: PUSH_CONTRACT_VERSION });
@@ -68,11 +96,43 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
 
   // --- Autenticação ---------------------------------------------------------
   // Professor e Administrativo entram com e-mail e senha; o token vale 1 dia.
+  // LOGIN_MAX_FALHAS falhas seguidas (num intervalo de LOGIN_BLOQUEIO_MIN) bloqueiam a conta por
+  // LOGIN_BLOQUEIO_MIN minutos. O bloqueio é temporário para ninguém travar a conta de outra pessoa
+  // de propósito, e vale também para e-mail inexistente (não revela quais contas existem).
   const loginPorSenha = (tabela: 'professores' | 'administradores', papel: 'professor' | 'admin') => async (c: Context) => {
     const { email, senha } = await c.req.json().catch(() => ({}));
     if (!texto(email) || !texto(senha)) return c.json({ erro: 'Informe e-mail e senha.' }, 400);
-    const [p] = await db.query<{ id: number; nome: string; senha_hash: string }>(`SELECT id, nome, senha_hash FROM ${tabela} WHERE email = $1`, [email.trim().toLowerCase()]);
-    if (!p || !conferirSenha(senha, p.senha_hash)) return c.json({ erro: 'E-mail ou senha incorretos.' }, 401);
+    const emailNorm = email.trim().toLowerCase();
+    const chave = `${papel}:${emailNorm}`;
+    const [bloqueio] = await db.query<{ segundos: number }>(
+      'SELECT CEIL(EXTRACT(EPOCH FROM bloqueado_ate - now()))::int AS segundos FROM tentativas_login WHERE chave = $1 AND bloqueado_ate > now()',
+      [chave],
+    );
+    if (bloqueio) {
+      const minutos = Math.max(1, Math.ceil(bloqueio.segundos / 60));
+      c.header('Retry-After', String(bloqueio.segundos));
+      return c.json({ erro: `Muitas tentativas. Tente de novo em ${minutos} min.` }, 429);
+    }
+    const [p] = await db.query<{ id: number; nome: string; senha_hash: string }>(`SELECT id, nome, senha_hash FROM ${tabela} WHERE email = $1`, [emailNorm]);
+    const certa = conferirSenha(senha, p?.senha_hash ?? HASH_FALSO);
+    if (!p || !certa) {
+      // Falha antiga (fora da janela) não soma: a contagem recomeça.
+      const [t] = await db.query<{ falhas: number }>(
+        `INSERT INTO tentativas_login (chave, falhas, atualizado_em) VALUES ($1, 1, now())
+         ON CONFLICT (chave) DO UPDATE SET
+           falhas = CASE WHEN tentativas_login.atualizado_em < now() - make_interval(mins => $2) THEN 1 ELSE tentativas_login.falhas + 1 END,
+           bloqueado_ate = NULL, atualizado_em = now()
+         RETURNING falhas`,
+        [chave, LOGIN_BLOQUEIO_MIN],
+      );
+      if (t.falhas >= LOGIN_MAX_FALHAS) {
+        await db.query('UPDATE tentativas_login SET falhas = 0, bloqueado_ate = now() + make_interval(mins => $2) WHERE chave = $1', [chave, LOGIN_BLOQUEIO_MIN]);
+        c.header('Retry-After', String(LOGIN_BLOQUEIO_MIN * 60));
+        return c.json({ erro: `Muitas tentativas. Tente de novo em ${LOGIN_BLOQUEIO_MIN} min.` }, 429);
+      }
+      return c.json({ erro: 'E-mail ou senha incorretos.' }, 401);
+    }
+    await db.query('DELETE FROM tentativas_login WHERE chave = $1', [chave]);
     return c.json({ token: await emitirToken({ papel, id: Number(p.id) }, segredo, 1), nome: p.nome });
   };
   app.post('/professor/login', loginPorSenha('professores', 'professor'));

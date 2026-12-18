@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 
 import { serializarPacote, type BaixarPacoteCommand, type Modulo } from '@digiowa/contract';
 
-import { criarApp } from './app.ts';
+import { criarApp, LOGIN_BLOQUEIO_MIN, LOGIN_MAX_FALHAS } from './app.ts';
 import { hashSenha } from './auth.ts';
 import { bancoEmbutido, type Banco } from './db/banco.ts';
 import { migrar } from './db/migracoes.ts';
@@ -39,7 +39,7 @@ const req = async (metodo: string, url: string, corpo?: unknown, token?: string)
 
 before(async () => {
   banco = await bancoEmbutido();
-  assert.deepEqual(await migrar(banco), ['001_inicial', '002_perfis', '003_acompanhamento']);
+  assert.deepEqual(await migrar(banco), ['001_inicial', '002_perfis', '003_acompanhamento', '004_tentativas_login']);
   assert.deepEqual(await migrar(banco), [], 'migração não roda duas vezes');
   await banco.query("INSERT INTO administradores (email, nome, senha_hash) VALUES ('admin@escola.test', 'Adm', $1)", [hashSenha('senha-admin')]);
   app = criarApp({ banco, segredo: 'teste', urlPublica: 'http://10.0.2.2:3333', push: { enviar: async (m) => (pushes.push(...m), m.map(() => (erroPush ? { ok: false as const, erro: erroPush } : { ok: true as const }))) } });
@@ -64,6 +64,46 @@ test('professor entra só com a senha certa', async () => {
   tokenProf = r.body.token;
 });
 
+test('4 falhas seguidas bloqueiam o login do professor por 15 min; a senha certa só vale depois', async () => {
+  assert.equal(LOGIN_MAX_FALHAS, 4);
+  assert.equal(LOGIN_BLOQUEIO_MIN, 15);
+  assert.equal((await req('POST', '/admin/professores', { email: 'bloq@escola.test', nome: 'Bloq', senha: 'senha-boa-123' }, tokenAdmin)).status, 201);
+  for (let i = 1; i < LOGIN_MAX_FALHAS; i++) assert.equal((await req('POST', '/professor/login', { email: 'bloq@escola.test', senha: 'errada' })).status, 401, `falha ${i}`);
+  const quarta = await app.request('/professor/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'BLOQ@escola.test', senha: 'errada' }) });
+  assert.equal(quarta.status, 429, 'a 4ª falha bloqueia (e-mail normalizado)');
+  assert.equal(quarta.headers.get('Retry-After'), String(LOGIN_BLOQUEIO_MIN * 60));
+  const bloqueado = await app.request('/professor/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'bloq@escola.test', senha: 'senha-boa-123' }) });
+  assert.equal(bloqueado.status, 429, 'bloqueado mesmo com a senha certa');
+  assert.ok(Number(bloqueado.headers.get('Retry-After')) > 14 * 60);
+  assert.match(((await bloqueado.json()) as { erro: string }).erro, /Tente de novo em 15 min/);
+  // Passado o bloqueio, a senha certa entra e zera a contagem.
+  await banco.query("UPDATE tentativas_login SET bloqueado_ate = now() - interval '1 second' WHERE chave = 'professor:bloq@escola.test'");
+  assert.equal((await req('POST', '/professor/login', { email: 'bloq@escola.test', senha: 'senha-boa-123' })).status, 200);
+  assert.equal((await banco.query("SELECT 1 FROM tentativas_login WHERE chave = 'professor:bloq@escola.test'")).length, 0);
+});
+
+test('falhas antigas não somam; administrativo e e-mail inexistente também têm limite', async () => {
+  for (let i = 0; i < 3; i++) await req('POST', '/professor/login', { email: 'bloq@escola.test', senha: 'errada' });
+  await banco.query("UPDATE tentativas_login SET atualizado_em = now() - interval '16 minutes' WHERE chave = 'professor:bloq@escola.test'");
+  assert.equal((await req('POST', '/professor/login', { email: 'bloq@escola.test', senha: 'errada' })).status, 401, 'a contagem recomeçou');
+  assert.equal((await req('POST', '/professor/login', { email: 'bloq@escola.test', senha: 'senha-boa-123' })).status, 200);
+  // Conta inexistente: mesma resposta e mesmo limite (não revela quem existe).
+  for (let i = 1; i < LOGIN_MAX_FALHAS; i++) assert.equal((await req('POST', '/admin/login', { email: 'ninguem@escola.test', senha: 'x' })).status, 401);
+  assert.equal((await req('POST', '/admin/login', { email: 'ninguem@escola.test', senha: 'x' })).status, 429);
+  // A chave separa os papéis: o bloqueio do admin não trava o login de professor com o mesmo e-mail.
+  assert.equal((await req('POST', '/professor/login', { email: 'ninguem@escola.test', senha: 'x' })).status, 401);
+});
+
+test('cabeçalhos de segurança, sem cache e corpo acima do limite recusado', async () => {
+  const r = await app.request('/health');
+  assert.equal(r.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.ok(r.headers.get('X-Frame-Options'));
+  assert.equal(r.headers.get('Cache-Control'), 'no-store');
+  const grande = 'x'.repeat(200 * 1024);
+  assert.equal((await req('POST', '/professor/login', { email: 'prof@escola.test', senha: grande })).status, 413);
+  assert.equal((await req('POST', '/pacotes', 'x'.repeat(7 * 1024 * 1024), tokenProf)).status, 413);
+});
+
 test('só o administrativo cadastra turma e alunos; o professor só vê a turma depois do vínculo', async () => {
   assert.equal((await req('POST', '/admin/turmas', { codigo: 'JDI 2026', prefixo: 'jdi', vagas: 40 })).status, 401);
   assert.equal((await req('POST', '/admin/turmas', { codigo: 'JDI 2026', prefixo: 'jdi', vagas: 40 }, tokenProf)).status, 403);
@@ -82,7 +122,8 @@ test('só o administrativo cadastra turma e alunos; o professor só vê a turma 
   const t2 = await req('POST', '/admin/turmas', { codigo: 'INT 2026', prefixo: 'int', vagas: 30 }, tokenAdmin);
   await req('POST', '/admin/vinculos', { professor_id: profId, turma_id: t2.body.id }, tokenAdmin);
   assert.deepEqual((await req('GET', '/turmas', undefined, tokenProf)).body.map((x: any) => x.codigo), ['INT 2026', 'JDI 2026']);
-  assert.deepEqual((await req('GET', '/admin/professores', undefined, tokenAdmin)).body[0].turmas, ['INT 2026', 'JDI 2026']);
+  const profs = (await req('GET', '/admin/professores', undefined, tokenAdmin)).body;
+  assert.deepEqual(profs.find((x: any) => x.email === 'prof@escola.test').turmas, ['INT 2026', 'JDI 2026']);
 });
 
 test('aluno entra por turma e matrícula e registra o aparelho', async () => {
