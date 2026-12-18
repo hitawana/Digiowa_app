@@ -12,10 +12,20 @@ import { TURMAS } from '../../mobile/src/data/fixtures/turmas.ts';
 import { hashSenha } from './auth.ts';
 import { montar } from './config.ts';
 
-const EMAIL = process.env.PROFESSOR_EMAIL ?? 'professor@digiowa.test';
-const SENHA = process.env.PROFESSOR_SENHA ?? 'digiowa-dev';
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL ?? 'admin@digiowa.test';
-const ADMIN_SENHA = process.env.ADMIN_SENHA ?? 'digiowa-dev';
+// As senhas padrão abaixo são públicas (queimadas) e só valem no banco embutido local.
+// Com DATABASE_URL (banco compartilhado), PROFESSOR_SENHA e ADMIN_SENHA são obrigatórias.
+const SENHA_LOCAL = 'digiowa-dev';
+function senha(nome: 'PROFESSOR_SENHA' | 'ADMIN_SENHA'): string {
+  const valor = process.env[nome];
+  if (valor) return valor;
+  if (process.env.DATABASE_URL) throw new Error(`Defina ${nome}: com DATABASE_URL a senha padrão de desenvolvimento não é aceita.`);
+  return SENHA_LOCAL;
+}
+
+const EMAIL = process.env.PROFESSOR_EMAIL || 'professor@digiowa.test';
+const SENHA = senha('PROFESSOR_SENHA');
+const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@digiowa.test';
+const ADMIN_SENHA = senha('ADMIN_SENHA');
 
 const { banco } = await montar();
 await banco.query(

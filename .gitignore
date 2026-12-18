@@ -2,8 +2,8 @@ node_modules/
 dist/
 build/
 .expo/
-.env
-.env*.local
+.env*
+!.env.example
 *.tsbuildinfo
 .vercel/
 .DS_Store
