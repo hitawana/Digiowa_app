@@ -1,10 +1,12 @@
+import { gerarTokenTurma } from '../auth.ts';
 import type { Banco } from './banco.ts';
 
 /**
  * Migrações versionadas: cada item roda uma vez, em ordem, numa transação,
- * e fica registrado em schema_migracoes.
+ * e fica registrado em schema_migracoes. `depois` roda na mesma transação, depois do SQL
+ * (para valores que o SQL não gera bem, como o token aleatório da turma).
  */
-export const MIGRACOES: { nome: string; sql: string }[] = [
+export const MIGRACOES: { nome: string; sql: string; depois?: (tx: Banco) => Promise<void> }[] = [
   {
     nome: '001_inicial',
     sql: `
@@ -136,6 +138,28 @@ export const MIGRACOES: { nome: string; sql: string }[] = [
     )
     `,
   },
+  {
+    // Fase 7 (7.3): token da turma (único) e a versão dele; token novo incrementa a versão.
+    nome: '005_token_turma',
+    sql: `
+    ALTER TABLE turmas ADD COLUMN token_acesso TEXT UNIQUE;
+    ALTER TABLE turmas ADD COLUMN token_versao INTEGER NOT NULL DEFAULT 1
+    `,
+    depois: async (tx) => {
+      for (const t of await tx.query<{ id: number }>('SELECT id FROM turmas WHERE token_acesso IS NULL ORDER BY id'))
+        await tx.query('UPDATE turmas SET token_acesso = $2 WHERE id = $1', [t.id, gerarTokenTurma()]);
+      await tx.query('ALTER TABLE turmas ALTER COLUMN token_acesso SET NOT NULL');
+    },
+  },
+  {
+    // Fase 7 (7.4): hash do código pessoal (sigla + número + DDMMAAAA; a data nunca fica aberta)
+    // e versão da sessão do aluno (Sair sobe a versão e invalida os tokens antigos).
+    nome: '006_codigo_pessoal',
+    sql: `
+    ALTER TABLE alunos ADD COLUMN codigo_hash TEXT;
+    ALTER TABLE alunos ADD COLUMN sessao_versao INTEGER NOT NULL DEFAULT 1
+    `,
+  },
 ];
 
 export async function migrar(b: Banco): Promise<string[]> {
@@ -146,6 +170,7 @@ export async function migrar(b: Banco): Promise<string[]> {
     if (feitas.has(m.nome)) continue;
     await b.transacao(async (tx) => {
       for (const cmd of m.sql.split(';').map((s) => s.trim()).filter(Boolean)) await tx.query(cmd);
+      await m.depois?.(tx);
       await tx.query('INSERT INTO schema_migracoes (nome) VALUES ($1)', [m.nome]);
     });
     novas.push(m.nome);

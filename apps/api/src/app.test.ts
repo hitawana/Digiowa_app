@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { after, before, test } from 'node:test';
 
-import { serializarPacote, type BaixarPacoteCommand, type Modulo } from '@digiowa/contract';
+import { isTokenTurma, serializarPacote, type BaixarPacoteCommand, type Modulo } from '@digiowa/contract';
 
-import { criarApp, LOGIN_BLOQUEIO_MIN, LOGIN_MAX_FALHAS } from './app.ts';
-import { hashSenha } from './auth.ts';
+import { criarApp, LOGIN_BLOQUEIO_MIN, LOGIN_MAX_FALHAS, TOKEN_MAX_FALHAS } from './app.ts';
+import { emitirToken, hashSenha } from './auth.ts';
 import { bancoEmbutido, type Banco } from './db/banco.ts';
-import { migrar } from './db/migracoes.ts';
+import { migrar, MIGRACOES } from './db/migracoes.ts';
 import type { MensagemPush } from './push.ts';
 
 // Integração com Postgres de teste (PGlite em memória): cada execução começa do zero.
@@ -21,6 +21,9 @@ let tokenProf = '';
 let tokenAluno = '';
 let profId = 0;
 let turmaId = 0;
+/** Token da turma JDI 2026 (muda no teste do token novo). */
+let tokenTurma = '';
+const loginAluno = (codigo: string, token = tokenTurma) => req('POST', '/aluno/login', { token, codigo });
 
 const modulo: Modulo = {
   id: 'lpoo-2-3', numero: '2.3', titulo: 'Estruturas de dados', disciplinaId: 'lpoo', objetivo: 'Pilha e fila', versao: 1,
@@ -39,7 +42,7 @@ const req = async (metodo: string, url: string, corpo?: unknown, token?: string)
 
 before(async () => {
   banco = await bancoEmbutido();
-  assert.deepEqual(await migrar(banco), ['001_inicial', '002_perfis', '003_acompanhamento', '004_tentativas_login']);
+  assert.deepEqual(await migrar(banco), ['001_inicial', '002_perfis', '003_acompanhamento', '004_tentativas_login', '005_token_turma', '006_codigo_pessoal']);
   assert.deepEqual(await migrar(banco), [], 'migração não roda duas vezes');
   await banco.query("INSERT INTO administradores (email, nome, senha_hash) VALUES ('admin@escola.test', 'Adm', $1)", [hashSenha('senha-admin')]);
   app = criarApp({ banco, segredo: 'teste', urlPublica: 'http://10.0.2.2:3333', push: { enviar: async (m) => (pushes.push(...m), m.map(() => (erroPush ? { ok: false as const, erro: erroPush } : { ok: true as const }))) } });
@@ -111,7 +114,10 @@ test('só o administrativo cadastra turma e alunos; o professor só vê a turma 
   const t = await req('POST', '/admin/turmas', { codigo: 'JDI 2026', prefixo: 'jdi', vagas: 40 }, tokenAdmin);
   assert.equal(t.status, 201);
   turmaId = t.body.id;
-  const a = await req('POST', `/admin/turmas/${turmaId}/alunos`, { alunos: [{ numero: 12, nome: 'Ana' }, { numero: 13, nome: 'Bruno' }] }, tokenAdmin);
+  assert.ok(isTokenTurma(t.body.token), 'a turma nasce com o token');
+  tokenTurma = t.body.token;
+  assert.equal(t.body.token_versao, 1);
+  const a = await req('POST', `/admin/turmas/${turmaId}/alunos`, { alunos: [{ numero: 12, nome: 'Ana', nascimento: '05/03/2012' }, { numero: 13, nome: 'Bruno', nascimento: '14/07/2011' }] }, tokenAdmin);
   assert.deepEqual(a.body.map((x: any) => x.matricula), ['JDI-12', 'JDI-13']);
   // Sem vínculo: a turma não aparece e as rotas da turma respondem como inexistente.
   assert.deepEqual((await req('GET', '/turmas', undefined, tokenProf)).body, []);
@@ -126,10 +132,20 @@ test('só o administrativo cadastra turma e alunos; o professor só vê a turma 
   assert.deepEqual(profs.find((x: any) => x.email === 'prof@escola.test').turmas, ['INT 2026', 'JDI 2026']);
 });
 
-test('aluno entra por turma e matrícula e registra o aparelho', async () => {
-  assert.equal((await req('POST', '/aluno/login', { turma: 'JDI 2026', matricula: 'JDI-99' })).status, 404);
-  const r = await req('POST', '/aluno/login', { turma: 'jdi 2026', matricula: 'jdi-12' });
+test('aluno entra com token da turma + código pessoal e registra o aparelho', async () => {
+  assert.equal((await req('POST', '/aluno/login', { turma: 'JDI 2026', matricula: 'JDI-12' })).status, 400, 'turma + matrícula não entra mais');
+  // Tela 1: só o token; a resposta traz a sigla para as instruções.
+  assert.deepEqual((await req('POST', '/aluno/turma', { token: `${tokenTurma.slice(0, 4).toLowerCase()}-${tokenTurma.slice(4)}` })).body, { turma: { codigo: 'JDI 2026', prefixo: 'JDI' } });
+  assert.equal((await req('POST', '/aluno/turma', { token: 'abc' })).status, 400);
+  // Tela 2: formato errado não conta como tentativa; número fora da lista responde igual a código errado.
+  assert.equal((await loginAluno('JDI 12')).status, 400);
+  assert.equal((await loginAluno('INT1205032012')).status, 400, 'sigla de outra turma');
+  assert.equal((await loginAluno('JDI9905032012')).status, 401);
+  assert.equal((await loginAluno('JDI1206032012')).status, 401);
+  const r = await loginAluno('jdi 12 05/03/2012');
   assert.equal(r.status, 200);
+  const [hash] = await banco.query<{ codigo_hash: string }>("SELECT codigo_hash FROM alunos WHERE matricula = 'JDI-12'");
+  assert.ok(!hash.codigo_hash.includes('2012'), 'a data não fica aberta no banco');
   assert.equal(r.body.aluno.nome, 'Ana');
   tokenAluno = r.body.token;
   assert.equal((await req('POST', '/aparelhos', { instalacao: 'inst-1', plataforma: 'android', token_push: 'ExponentPushToken[abc]' }, tokenAluno)).status, 201);
@@ -195,6 +211,9 @@ test('painel da turma: contagens por estado, acesso do aluno e lista de pacotes'
   const pacotes = (await req('GET', '/pacotes', undefined, tokenProf)).body;
   assert.deepEqual(pacotes.map((p: any) => [p.modulo_id, p.versao]), [['lpoo-2-3', 1]]);
   assert.equal((await req('GET', '/pacotes', undefined, tokenAluno)).status, 403);
+  // Sair invalida o token usado até ali; para voltar, token + código de novo.
+  assert.equal((await req('POST', '/respostas', {}, tokenAluno)).status, 401);
+  tokenAluno = (await loginAluno('JDI1205032012')).body.token;
 });
 
 test('nota calculada no servidor; foto fica pendente até a avaliação do professor', async () => {
@@ -235,13 +254,14 @@ test('sem o vínculo o professor perde o acesso à turma', async () => {
 // Por último: registra um 2º aparelho na turma, o que mudaria as contagens dos testes anteriores.
 test('push só vai para aparelho com sessão ativa; DeviceNotRegistered apaga o token', async () => {
   await req('POST', '/admin/vinculos', { professor_id: profId, turma_id: turmaId }, tokenAdmin); // o teste anterior desfez o vínculo
-  const bruno = (await req('POST', '/aluno/login', { turma: 'JDI 2026', matricula: 'JDI-13' })).body.token;
+  let bruno = (await loginAluno('JDI1314072011')).body.token;
   await req('POST', '/aparelhos', { instalacao: 'inst-2', plataforma: 'android', token_push: 'ExponentPushToken[bruno]' }, bruno);
   // Saiu da conta: o comando continua pendente, mas o aviso não sai.
   assert.equal((await req('POST', '/aluno/sair', { instalacao: 'inst-2' }, bruno)).status, 200);
   assert.equal((await req('POST', '/liberacoes/1/reenviar', undefined, tokenProf)).body.push_enviados, 0);
   assert.equal(pushes.filter((p) => p.to === 'ExponentPushToken[bruno]').length, 0);
-  // Entrou de novo, mas o token não vale mais na Expo.
+  // Entrou de novo (Sair invalidou o token anterior), mas o token de push não vale mais na Expo.
+  bruno = (await loginAluno('JDI1314072011')).body.token;
   await req('POST', '/aparelhos', { instalacao: 'inst-2', plataforma: 'android', token_push: 'ExponentPushToken[bruno]' }, bruno);
   erroPush = 'DeviceNotRegistered';
   try {
@@ -251,4 +271,81 @@ test('push só vai para aparelho com sessão ativa; DeviceNotRegistered apaga o 
   }
   const [ap] = await banco.query<{ token_push: string | null }>("SELECT token_push FROM aparelhos WHERE instalacao = 'inst-2'");
   assert.equal(ap.token_push, null);
+});
+
+test('migração 005 dá token às turmas que já existiam', async () => {
+  const b = await bancoEmbutido();
+  try {
+    await b.query('CREATE TABLE schema_migracoes (nome TEXT PRIMARY KEY, aplicada_em TIMESTAMPTZ NOT NULL DEFAULT now())');
+    for (const m of MIGRACOES.filter((x) => x.nome < '005')) {
+      for (const cmd of m.sql.split(';').map((x) => x.trim()).filter(Boolean)) await b.query(cmd);
+      await b.query('INSERT INTO schema_migracoes (nome) VALUES ($1)', [m.nome]);
+    }
+    await b.query("INSERT INTO turmas (codigo, prefixo, vagas) VALUES ('A', 'A', 1), ('B', 'B', 1)");
+    assert.deepEqual(await migrar(b), ['005_token_turma', '006_codigo_pessoal']);
+    const ts = await b.query<{ token_acesso: string; token_versao: number }>('SELECT token_acesso, token_versao FROM turmas ORDER BY id');
+    assert.ok(ts.every((t) => isTokenTurma(t.token_acesso) && t.token_versao === 1));
+    assert.notEqual(ts[0].token_acesso, ts[1].token_acesso);
+    await assert.rejects(b.query("INSERT INTO turmas (codigo, prefixo, vagas) VALUES ('C', 'C', 1)"), 'token obrigatório depois da migração');
+  } finally {
+    await b.fechar();
+  }
+});
+
+test('token da turma: professor vinculado vê; token novo só pelo administrativo, desloga a turma e mantém os dados', async () => {
+  const visto = await req('GET', `/turmas/${turmaId}/token`, undefined, tokenProf);
+  assert.equal(visto.status, 200);
+  assert.ok(isTokenTurma(visto.body.token));
+  assert.equal(visto.body.versao, 1);
+  assert.equal((await req('GET', `/turmas/${turmaId}/token`, undefined, tokenAluno)).status, 403);
+  assert.equal((await req('GET', '/turmas', undefined, tokenProf)).body.some((t: any) => 'token' in t || 'token_acesso' in t), false, 'token fora das listagens');
+  // Turma sem vínculo com o professor: responde como inexistente.
+  const outra = await req('POST', '/admin/turmas', { codigo: 'SEM 2026', prefixo: 'sem', vagas: 5 }, tokenAdmin);
+  assert.equal((await req('GET', `/turmas/${outra.body.id}/token`, undefined, tokenProf)).status, 404);
+
+  const respostasAntes = (await req('GET', `/turmas/${turmaId}/respostas`, undefined, tokenProf)).body.length;
+  assert.equal((await req('POST', `/admin/turmas/${turmaId}/token`, undefined, tokenProf)).status, 403);
+  const novo = await req('POST', `/admin/turmas/${turmaId}/token`, undefined, tokenAdmin);
+  assert.equal(novo.status, 200);
+  assert.equal(novo.body.versao, 2);
+  assert.notEqual(novo.body.token, visto.body.token);
+  assert.ok(novo.body.sessoes_encerradas >= 1);
+  // Sessão antiga do aluno não vale mais, nem para registrar o aparelho de novo.
+  const velho = await req('POST', '/aparelhos', { instalacao: 'inst-1', plataforma: 'android' }, tokenAluno);
+  assert.equal(velho.status, 401);
+  assert.match(velho.body.erro, /token novo/);
+  const acesso = (await req('GET', `/turmas/${turmaId}/alunos`, undefined, tokenProf)).body;
+  assert.equal(acesso.find((a: any) => a.matricula === 'JDI-12').acesso, 'deslogado');
+  // Os dados continuam no servidor; quem entra de novo recebe a versão atual.
+  assert.equal((await req('GET', `/turmas/${turmaId}/respostas`, undefined, tokenProf)).body.length, respostasAntes);
+  assert.equal((await loginAluno('JDI1205032012', visto.body.token)).status, 404, 'token antigo não entra');
+  tokenTurma = novo.body.token;
+  const deNovo = await loginAluno('JDI1205032012');
+  assert.equal((await req('POST', '/aparelhos', { instalacao: 'inst-1', plataforma: 'android' }, deNovo.body.token)).status, 201);
+  assert.equal((await req('POST', '/admin/turmas/999/token', undefined, tokenAdmin)).status, 404);
+});
+
+test('código errado 4 vezes bloqueia só aquele aluno por 15 min; token sem versões não vale', async () => {
+  for (let i = 1; i < LOGIN_MAX_FALHAS; i++) assert.equal((await loginAluno('JDI1301012000')).status, 401);
+  const r = await loginAluno('JDI1301012000');
+  assert.equal(r.status, 429);
+  assert.equal(r.body.erro, `Muitas tentativas. Tente de novo em ${LOGIN_BLOQUEIO_MIN} min.`);
+  assert.equal((await loginAluno('JDI1314072011')).status, 429, 'nem o código certo entra durante o bloqueio');
+  assert.equal((await loginAluno('JDI1205032012')).status, 200, 'outro aluno da turma não é afetado');
+  // Token emitido antes da 7.4 (sem versões) é recusado.
+  const antigo = await emitirToken({ papel: 'aluno', id: 1, turma_id: turmaId } as never, 'teste');
+  assert.equal((await req('POST', '/respostas', {}, antigo)).status, 401);
+  await banco.query("DELETE FROM tentativas_login WHERE chave LIKE 'aluno:%'");
+});
+
+test('importação sem data não cria código; data inválida é recusada; token errado tem limite por rede', async () => {
+  const sem = await req('POST', `/admin/turmas/${turmaId}/alunos`, { alunos: [{ numero: 14, nome: 'Caio' }] }, tokenAdmin);
+  assert.equal(sem.body.find((a: any) => a.matricula === 'JDI-14').tem_codigo, false);
+  assert.equal(sem.body.find((a: any) => a.matricula === 'JDI-12').tem_codigo, true, 'corrigir nome sem data mantém o código');
+  assert.equal((await req('POST', `/admin/turmas/${turmaId}/alunos`, { alunos: [{ numero: 15, nome: 'Duda', nascimento: '31/02/2012' }] }, tokenAdmin)).status, 400);
+  const ip = { 'x-forwarded-for': '203.0.113.9' };
+  const tentar = () => app.request('/aluno/turma', { method: 'POST', headers: { 'Content-Type': 'application/json', ...ip }, body: JSON.stringify({ token: 'ZZZZ2222' }) });
+  for (let i = 1; i < TOKEN_MAX_FALHAS; i++) assert.equal((await tentar()).status, 404);
+  assert.equal((await tentar()).status, 429);
+  assert.equal((await req('POST', '/aluno/turma', { token: tokenTurma })).status, 200, 'outro endereço não é afetado');
 });

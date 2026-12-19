@@ -2,6 +2,11 @@ import { createHash } from 'node:crypto';
 
 import {
   corrigir,
+  isTokenTurma,
+  lerCodigoPessoal,
+  lerDataNascimento,
+  montarCodigoPessoal,
+  normalizarTokenTurma,
   fotoDaRespostaValida,
   isAvaliacao,
   isRespostaEnviada,
@@ -14,12 +19,13 @@ import {
   type Correcao,
   type EstadoNaLiberacao,
   type QuestaoAvaliavel,
+  type TokenDaTurma,
 } from '@digiowa/contract';
-import { Hono, type Context } from 'hono';
+import { Hono, type Context, type Next } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { secureHeaders } from 'hono/secure-headers';
 
-import { conferirSenha, emitirToken, exigir, hashSenha, type Sessao } from './auth.ts';
+import { conferirSenha, emitirToken, exigir, gerarTokenTurma, hashSenha, type Sessao } from './auth.ts';
 import type { Banco } from './db/banco.ts';
 import type { EnviadorPush } from './push.ts';
 
@@ -43,8 +49,13 @@ const ACESSO = `CASE WHEN a.primeiro_acesso_em IS NULL THEN 'nunca_acessou'
 
 type Env = { Variables: { sessao: Sessao } };
 
-/** Login de Professor e Administrativo: falhas seguidas que bloqueiam e duração do bloqueio. */
+/** Login (Professor, Administrativo e código do aluno): falhas seguidas que bloqueiam e duração do bloqueio. */
 export const LOGIN_MAX_FALHAS = 4;
+/**
+ * Token da turma errado, por endereço de rede: limite mais alto, porque uma sala inteira costuma
+ * sair pelo mesmo IP da escola (com 4, um aluno errando travaria a turma).
+ */
+export const TOKEN_MAX_FALHAS = 20;
 export const LOGIN_BLOQUEIO_MIN = 15;
 /** Hash de uma senha qualquer: e-mail inexistente custa o mesmo tempo que senha errada. */
 const HASH_FALSO = hashSenha('conta-inexistente');
@@ -58,8 +69,39 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
   const app = new Hono<Env>();
   const admin = exigir('admin', segredo);
   const prof = exigir('professor', segredo);
-  const aluno = exigir('aluno', segredo);
+  const alunoJwt = exigir('aluno', segredo);
   const sessao = (c: { get: (k: 'sessao') => Sessao }) => c.get('sessao');
+  /**
+   * Aluno: além do JWT, a versão do token da turma e a da sessão do aluno têm de ser as atuais.
+   * Token novo da turma (7.3) ou Sair (7.4) sobem a versão; token sem as versões (anterior à 7.4) não vale.
+   */
+  const aluno = async (c: Context<Env>, next: Next) => {
+    let barrado: Response | undefined;
+    const r = await alunoJwt(c, async () => {
+      const s = sessao(c) as Extract<Sessao, { papel: 'aluno' }>;
+      const [v] = await db.query<{ token_versao: number; sessao_versao: number }>(
+        'SELECT t.token_versao, a.sessao_versao FROM alunos a JOIN turmas t ON t.id = a.turma_id WHERE a.id = $1 AND t.id = $2',
+        [s.id, s.turma_id],
+      );
+      if (!v || Number(v.token_versao) !== s.token_versao) {
+        barrado = c.json({ erro: 'Sessão encerrada: a turma tem um token novo. Entre de novo.' }, 401);
+        return;
+      }
+      if (Number(v.sessao_versao) !== s.sessao_versao) {
+        barrado = c.json({ erro: 'Sessão encerrada. Entre de novo.' }, 401);
+        return;
+      }
+      await next();
+    });
+    return barrado ?? r;
+  };
+  /** Token da turma ainda não usado (o espaço é grande; a conferência evita a colisão rara). */
+  const novoTokenTurma = async (tx: Banco = db) => {
+    for (;;) {
+      const token = gerarTokenTurma();
+      if (!(await tx.query('SELECT 1 FROM turmas WHERE token_acesso = $1', [token])).length) return token;
+    }
+  };
 
   /** Questões do pacote publicado (texto guardado no banco), para a correção no servidor. */
   const questoesDoPacote = async (moduloId: string, versao: number): Promise<QuestaoAvaliavel[] | null> => {
@@ -99,56 +141,101 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
   // LOGIN_MAX_FALHAS falhas seguidas (num intervalo de LOGIN_BLOQUEIO_MIN) bloqueiam a conta por
   // LOGIN_BLOQUEIO_MIN minutos. O bloqueio é temporário para ninguém travar a conta de outra pessoa
   // de propósito, e vale também para e-mail inexistente (não revela quais contas existem).
+  /** Bloqueio ativo da chave: resposta 429 com Retry-After, ou null. */
+  const bloqueada = async (c: Context, chave: string) => {
+    const [b] = await db.query<{ segundos: number }>(
+      'SELECT CEIL(EXTRACT(EPOCH FROM bloqueado_ate - now()))::int AS segundos FROM tentativas_login WHERE chave = $1 AND bloqueado_ate > now()',
+      [chave],
+    );
+    if (!b) return null;
+    c.header('Retry-After', String(b.segundos));
+    return c.json({ erro: `Muitas tentativas. Tente de novo em ${Math.max(1, Math.ceil(b.segundos / 60))} min.` }, 429);
+  };
+  /** Soma uma falha (falha antiga, fora da janela, recomeça a contagem); na última, bloqueia e responde 429. */
+  const falhou = async (c: Context, chave: string, maxFalhas: number) => {
+    const [t] = await db.query<{ falhas: number }>(
+      `INSERT INTO tentativas_login (chave, falhas, atualizado_em) VALUES ($1, 1, now())
+       ON CONFLICT (chave) DO UPDATE SET
+         falhas = CASE WHEN tentativas_login.atualizado_em < now() - make_interval(mins => $2) THEN 1 ELSE tentativas_login.falhas + 1 END,
+         bloqueado_ate = NULL, atualizado_em = now()
+       RETURNING falhas`,
+      [chave, LOGIN_BLOQUEIO_MIN],
+    );
+    if (t.falhas < maxFalhas) return null;
+    await db.query('UPDATE tentativas_login SET falhas = 0, bloqueado_ate = now() + make_interval(mins => $2) WHERE chave = $1', [chave, LOGIN_BLOQUEIO_MIN]);
+    c.header('Retry-After', String(LOGIN_BLOQUEIO_MIN * 60));
+    return c.json({ erro: `Muitas tentativas. Tente de novo em ${LOGIN_BLOQUEIO_MIN} min.` }, 429);
+  };
+  const acertou = (chave: string) => db.query('DELETE FROM tentativas_login WHERE chave = $1', [chave]);
+  /** Endereço de quem chama (proxy primeiro); nos testes não há socket. */
+  const ipDe = (c: Context) =>
+    c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
+    (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket?.remoteAddress ||
+    'local';
+
   const loginPorSenha = (tabela: 'professores' | 'administradores', papel: 'professor' | 'admin') => async (c: Context) => {
     const { email, senha } = await c.req.json().catch(() => ({}));
     if (!texto(email) || !texto(senha)) return c.json({ erro: 'Informe e-mail e senha.' }, 400);
     const emailNorm = email.trim().toLowerCase();
     const chave = `${papel}:${emailNorm}`;
-    const [bloqueio] = await db.query<{ segundos: number }>(
-      'SELECT CEIL(EXTRACT(EPOCH FROM bloqueado_ate - now()))::int AS segundos FROM tentativas_login WHERE chave = $1 AND bloqueado_ate > now()',
-      [chave],
-    );
-    if (bloqueio) {
-      const minutos = Math.max(1, Math.ceil(bloqueio.segundos / 60));
-      c.header('Retry-After', String(bloqueio.segundos));
-      return c.json({ erro: `Muitas tentativas. Tente de novo em ${minutos} min.` }, 429);
-    }
+    const bloqueio = await bloqueada(c, chave);
+    if (bloqueio) return bloqueio;
     const [p] = await db.query<{ id: number; nome: string; senha_hash: string }>(`SELECT id, nome, senha_hash FROM ${tabela} WHERE email = $1`, [emailNorm]);
     const certa = conferirSenha(senha, p?.senha_hash ?? HASH_FALSO);
-    if (!p || !certa) {
-      // Falha antiga (fora da janela) não soma: a contagem recomeça.
-      const [t] = await db.query<{ falhas: number }>(
-        `INSERT INTO tentativas_login (chave, falhas, atualizado_em) VALUES ($1, 1, now())
-         ON CONFLICT (chave) DO UPDATE SET
-           falhas = CASE WHEN tentativas_login.atualizado_em < now() - make_interval(mins => $2) THEN 1 ELSE tentativas_login.falhas + 1 END,
-           bloqueado_ate = NULL, atualizado_em = now()
-         RETURNING falhas`,
-        [chave, LOGIN_BLOQUEIO_MIN],
-      );
-      if (t.falhas >= LOGIN_MAX_FALHAS) {
-        await db.query('UPDATE tentativas_login SET falhas = 0, bloqueado_ate = now() + make_interval(mins => $2) WHERE chave = $1', [chave, LOGIN_BLOQUEIO_MIN]);
-        c.header('Retry-After', String(LOGIN_BLOQUEIO_MIN * 60));
-        return c.json({ erro: `Muitas tentativas. Tente de novo em ${LOGIN_BLOQUEIO_MIN} min.` }, 429);
-      }
-      return c.json({ erro: 'E-mail ou senha incorretos.' }, 401);
-    }
-    await db.query('DELETE FROM tentativas_login WHERE chave = $1', [chave]);
+    if (!p || !certa) return (await falhou(c, chave, LOGIN_MAX_FALHAS)) ?? c.json({ erro: 'E-mail ou senha incorretos.' }, 401);
+    await acertou(chave);
     return c.json({ token: await emitirToken({ papel, id: Number(p.id) }, segredo, 1), nome: p.nome });
   };
   app.post('/professor/login', loginPorSenha('professores', 'professor'));
   app.post('/admin/login', loginPorSenha('administradores', 'admin'));
 
-  // Aluno entra com o código da turma e a matrícula da lista do professor (sem senha, como no app).
+  // --- Aluno: token da turma (tela 1) e código pessoal (tela 2) ---------------
+  type TurmaDoToken = { id: number; codigo: string; prefixo: string; vagas: number; token_versao: number };
+  /** Confere o token da turma com limite por endereço de rede; devolve a turma ou a resposta de erro. */
+  const turmaPeloToken = async (c: Context, token: unknown): Promise<TurmaDoToken | Response> => {
+    if (typeof token !== 'string' || !isTokenTurma(normalizarTokenTurma(token)))
+      return c.json({ erro: 'Token da turma: 8 letras e números, como o professor passou.' }, 400);
+    const chave = `token:${ipDe(c)}`;
+    const bloqueio = await bloqueada(c, chave);
+    if (bloqueio) return bloqueio;
+    const [t] = await db.query<TurmaDoToken>('SELECT id, codigo, prefixo, vagas, token_versao FROM turmas WHERE token_acesso = $1', [normalizarTokenTurma(token)]);
+    if (!t) return (await falhou(c, chave, TOKEN_MAX_FALHAS)) ?? c.json({ erro: 'Token da turma não encontrado. Confira com o professor.' }, 404);
+    return t;
+  };
+
+  // Tela 1: o aluno digita o token; a resposta diz a turma e a sigla (para as instruções da tela 2).
+  app.post('/aluno/turma', async (c) => {
+    const { token } = await c.req.json().catch(() => ({}));
+    const t = await turmaPeloToken(c, token);
+    if (t instanceof Response) return t;
+    return c.json({ turma: { codigo: t.codigo, prefixo: t.prefixo } });
+  });
+
+  // Tela 2: token + código pessoal (sigla + número + DDMMAAAA). 4 erros no mesmo número da turma
+  // bloqueiam por 15 min. Número fora da lista ou sem código cadastrado responde igual a código errado.
   app.post('/aluno/login', async (c) => {
-    const { turma, matricula } = await c.req.json().catch(() => ({}));
-    if (!texto(turma) || !texto(matricula)) return c.json({ erro: 'Informe turma e matrícula.' }, 400);
-    const [t] = await db.query<{ id: number; codigo: string; prefixo: string; vagas: number }>('SELECT id, codigo, prefixo, vagas FROM turmas WHERE upper(codigo) = upper($1)', [turma.trim()]);
-    if (!t) return c.json({ erro: 'Turma não encontrada.' }, 404);
-    const [a] = await db.query<{ id: number; nome: string; matricula: string }>('SELECT id, nome, matricula FROM alunos WHERE turma_id = $1 AND upper(matricula) = upper($2)', [t.id, matricula.trim()]);
-    if (!a) return c.json({ erro: 'Matrícula não está na lista da turma.' }, 404);
+    const { token, codigo } = await c.req.json().catch(() => ({}));
+    const t = await turmaPeloToken(c, token);
+    if (t instanceof Response) return t;
+    const lido = typeof codigo === 'string' ? lerCodigoPessoal(codigo, t.prefixo) : null;
+    if (!lido) return c.json({ erro: `Código: ${t.prefixo} + número da chamada + data de nascimento (DDMMAAAA).` }, 400);
+    const matricula = `${t.prefixo}-${lido.numero}`;
+    const chave = `aluno:${t.id}:${matricula}`;
+    const bloqueio = await bloqueada(c, chave);
+    if (bloqueio) return bloqueio;
+    const [a] = await db.query<{ id: number; nome: string; matricula: string; codigo_hash: string | null; sessao_versao: number }>(
+      'SELECT id, nome, matricula, codigo_hash, sessao_versao FROM alunos WHERE turma_id = $1 AND matricula = $2',
+      [t.id, matricula],
+    );
+    const certo = conferirSenha(lido.canonico, a?.codigo_hash ?? HASH_FALSO);
+    if (!a || !a.codigo_hash || !certo) return (await falhou(c, chave, LOGIN_MAX_FALHAS)) ?? c.json({ erro: 'Código não confere. Confira com o professor.' }, 401);
+    await acertou(chave);
     await db.query('UPDATE alunos SET primeiro_acesso_em = COALESCE(primeiro_acesso_em, now()), ultimo_acesso_em = now() WHERE id = $1', [a.id]);
-    const token = await emitirToken({ papel: 'aluno', id: Number(a.id), turma_id: Number(t.id) }, segredo);
-    return c.json({ token, aluno: { nome: a.nome, matricula: a.matricula }, turma: { codigo: t.codigo, prefixo: t.prefixo, vagas: t.vagas } });
+    const jwt = await emitirToken(
+      { papel: 'aluno', id: Number(a.id), turma_id: Number(t.id), token_versao: Number(t.token_versao), sessao_versao: Number(a.sessao_versao) },
+      segredo,
+    );
+    return c.json({ token: jwt, aluno: { nome: a.nome, matricula: a.matricula }, turma: { codigo: t.codigo, prefixo: t.prefixo, vagas: t.vagas } });
   });
 
   // --- Cadastro (Administrativo) --------------------------------------------
@@ -193,10 +280,31 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     if (!texto(codigo, 40) || !texto(prefixo, 10) || !Number.isInteger(vagas) || vagas < 1) return c.json({ erro: 'Informe código, prefixo e vagas.' }, 400);
     const existe = await db.query('SELECT 1 FROM turmas WHERE upper(codigo) = upper($1)', [codigo.trim()]);
     if (existe.length) return c.json({ erro: 'Já existe turma com esse código.' }, 409);
-    const [t] = await db.query('INSERT INTO turmas (codigo, prefixo, vagas) VALUES ($1, $2, $3) RETURNING id, codigo, prefixo, vagas', [
-      codigo.trim(), prefixo.trim().toUpperCase(), vagas,
-    ]);
+    // O token da turma nasce com ela; o Administrativo recebe na resposta e o Professor vê no menu da turma.
+    const [t] = await db.query(
+      'INSERT INTO turmas (codigo, prefixo, vagas, token_acesso) VALUES ($1, $2, $3, $4) RETURNING id, codigo, prefixo, vagas, token_acesso AS token, token_versao',
+      [codigo.trim(), prefixo.trim().toUpperCase(), vagas, await novoTokenTurma()],
+    );
     return c.json(t, 201);
+  });
+
+  // Token novo (só em caso de necessidade): a versão sobe, todos os aparelhos da turma saem
+  // e os dados dos alunos continuam no servidor.
+  app.post('/admin/turmas/:id/token', admin, async (c) => {
+    const t = await turmaPorId(c.req.param('id'));
+    if (!t) return c.json({ erro: 'Turma não encontrada.' }, 404);
+    const r = await db.transacao(async (tx) => {
+      const [nova] = await tx.query<{ token: string; versao: number }>(
+        'UPDATE turmas SET token_acesso = $2, token_versao = token_versao + 1 WHERE id = $1 RETURNING token_acesso AS token, token_versao AS versao',
+        [t.id, await novoTokenTurma(tx)],
+      );
+      const saiu = await tx.query(
+        'UPDATE aparelhos SET sessao_ativa = false, atualizado_em = now() WHERE sessao_ativa AND aluno_id IN (SELECT id FROM alunos WHERE turma_id = $1) RETURNING id',
+        [t.id],
+      );
+      return { token: nova.token, versao: Number(nova.versao), sessoes_encerradas: saiu.length };
+    });
+    return c.json(r);
   });
 
   // A matrícula fica presa à turma (prefixo-número): cada aluno pertence a uma turma só.
@@ -204,17 +312,22 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     const t = await turmaPorId(c.req.param('id'));
     if (!t) return c.json({ erro: 'Turma não encontrada.' }, 404);
     const { alunos } = await c.req.json().catch(() => ({}));
-    if (!Array.isArray(alunos) || !alunos.length || !alunos.every((a) => Number.isInteger(a?.numero) && a.numero > 0 && texto(a?.nome, 120)))
-      return c.json({ erro: 'Envie alunos: [{ numero, nome }].' }, 400);
+    // nascimento (DD/MM/AAAA) é opcional só para corrigir nome; sem ele o aluno não tem código e não entra.
+    const datas = Array.isArray(alunos) ? alunos.map((a) => (a?.nascimento === undefined ? undefined : typeof a.nascimento === 'string' ? lerDataNascimento(a.nascimento) : null)) : [];
+    if (!Array.isArray(alunos) || !alunos.length || !alunos.every((a, i) => Number.isInteger(a?.numero) && a.numero > 0 && a.numero <= 9999 && texto(a?.nome, 120) && datas[i] !== null))
+      return c.json({ erro: 'Envie alunos: [{ numero, nome, nascimento: "DD/MM/AAAA" }].' }, 400);
     await db.transacao(async (tx) => {
-      for (const a of alunos as { numero: number; nome: string }[]) {
+      for (const [i, a] of (alunos as { numero: number; nome: string }[]).entries()) {
+        // Só o hash do código (sigla + número + DDMMAAAA) é guardado; a data não fica no banco.
+        const hash = datas[i] ? hashSenha(montarCodigoPessoal(t.prefixo, a.numero, datas[i]!)) : null;
         await tx.query(
-          'INSERT INTO alunos (turma_id, matricula, nome) VALUES ($1, $2, $3) ON CONFLICT (turma_id, matricula) DO UPDATE SET nome = excluded.nome',
-          [t.id, `${t.prefixo}-${a.numero}`, a.nome.trim()],
+          `INSERT INTO alunos (turma_id, matricula, nome, codigo_hash) VALUES ($1, $2, $3, $4)
+           ON CONFLICT (turma_id, matricula) DO UPDATE SET nome = excluded.nome, codigo_hash = COALESCE(excluded.codigo_hash, alunos.codigo_hash)`,
+          [t.id, `${t.prefixo}-${a.numero}`, a.nome.trim(), hash],
         );
       }
     });
-    return c.json(await db.query('SELECT matricula, nome FROM alunos WHERE turma_id = $1 ORDER BY id', [t.id]), 201);
+    return c.json(await db.query('SELECT matricula, nome, codigo_hash IS NOT NULL AS tem_codigo FROM alunos WHERE turma_id = $1 ORDER BY id', [t.id]), 201);
   });
 
   app.post('/admin/vinculos', admin, async (c) => {
@@ -250,6 +363,14 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
       [sessao(c).id],
     );
     return c.json(rows);
+  });
+
+  // Token da turma para o Professor passar aos alunos (só turma vinculada; nunca em listagens).
+  app.get('/turmas/:id/token', prof, async (c) => {
+    const t = await turmaDoProfessor(c.req.param('id'), sessao(c).id);
+    if (!t) return c.json({ erro: 'Turma não encontrada.' }, 404);
+    const [r] = await db.query<{ token: string; versao: number }>('SELECT token_acesso AS token, token_versao AS versao FROM turmas WHERE id = $1', [t.id]);
+    return c.json({ token: r.token, versao: Number(r.versao) } satisfies TokenDaTurma);
   });
 
   app.get('/turmas/:id/alunos', prof, async (c) => {
@@ -505,12 +626,15 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     return c.json({ id: Number(ap.id) }, 201);
   });
 
-  // Saída do aluno no aparelho: o acesso passa a "deslogado" se não houver outra sessão ativa.
+  // Saída do aluno: o token dele deixa de valer em todos os aparelhos e o acesso passa a "deslogado".
   app.post('/aluno/sair', aluno, async (c) => {
     const { instalacao } = await c.req.json().catch(() => ({}));
     if (!texto(instalacao, 100)) return c.json({ erro: 'Informe instalacao.' }, 400);
     const r = await db.query('UPDATE aparelhos SET sessao_ativa = false, atualizado_em = now() WHERE instalacao = $1 AND aluno_id = $2 RETURNING id', [instalacao, sessao(c).id]);
     if (!r.length) return c.json({ erro: 'Aparelho não registrado.' }, 404);
+    // Para voltar: token da turma + código pessoal.
+    await db.query('UPDATE aparelhos SET sessao_ativa = false, atualizado_em = now() WHERE aluno_id = $1 AND sessao_ativa', [sessao(c).id]);
+    await db.query('UPDATE alunos SET sessao_versao = sessao_versao + 1 WHERE id = $1', [sessao(c).id]);
     return c.json({ ok: true });
   });
 

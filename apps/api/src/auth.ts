@@ -1,4 +1,6 @@
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
+
+import { ALFABETO_TOKEN_TURMA, TAMANHO_TOKEN_TURMA } from '@digiowa/contract';
 import type { Context, Next } from 'hono';
 import { sign, verify } from 'hono/jwt';
 
@@ -15,10 +17,18 @@ export function conferirSenha(senha: string, guardado: string): boolean {
   return esperado.length === calc.length && timingSafeEqual(calc, esperado);
 }
 
+/** Token da turma: aleatório (CSPRNG), 8 caracteres do alfabeto sem ambíguos (contrato). */
+export const gerarTokenTurma = () =>
+  Array.from({ length: TAMANHO_TOKEN_TURMA }, () => ALFABETO_TOKEN_TURMA[randomInt(ALFABETO_TOKEN_TURMA.length)]).join('');
+
 export type Sessao =
   | { papel: 'admin'; id: number }
   | { papel: 'professor'; id: number }
-  | { papel: 'aluno'; id: number; turma_id: number };
+  /**
+   * token_versao: versão do token da turma no login (token novo da turma invalida a sessão, 7.3);
+   * sessao_versao: versão da sessão do aluno (Sair invalida as sessões dele, 7.4).
+   */
+  | { papel: 'aluno'; id: number; turma_id: number; token_versao: number; sessao_versao: number };
 type Claims = Sessao & { exp: number };
 
 const DIA = 24 * 60 * 60;
