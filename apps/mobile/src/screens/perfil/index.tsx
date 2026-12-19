@@ -25,7 +25,7 @@ export function Perfil() {
 
   const fazerSair = () => {
     sair();
-    router.dismissAll();
+    if (router.canDismiss()) router.dismissAll();
     router.replace('/acesso');
     AccessibilityInfo.announceForAccessibility('Você saiu. Suas pendências continuam no aparelho.');
   };

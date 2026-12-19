@@ -29,11 +29,14 @@ export function EntrarProfessor() {
     setEnviando(true);
     try {
       await entrarProf(email.trim(), senha);
-      router.dismissAll();
+      if (router.canDismiss()) router.dismissAll();
       router.replace('/professor/turma');
       AccessibilityInfo.announceForAccessibility('Entrou como professor.');
     } catch (e) {
-      const msg = e instanceof ErroEnvio && e.tipo === 'recusado' ? 'E-mail ou senha incorretos.' : 'Sem resposta do servidor. Tente de novo.';
+      const status = (e as { status?: number }).status;
+      const msg = !(e instanceof ErroEnvio) || e.tipo !== 'recusado'
+        ? 'Sem resposta do servidor. Tente de novo.'
+        : status === 401 ? 'E-mail ou senha incorretos.' : e.message;
       setErro(msg);
       AccessibilityInfo.announceForAccessibility(msg);
     } finally {

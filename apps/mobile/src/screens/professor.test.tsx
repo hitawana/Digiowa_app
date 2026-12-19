@@ -6,7 +6,7 @@ import { renderTela } from '../../test/render';
 
 jest.mock('expo-router', () => {
   const m = require('../../test/mocks');
-  return { router: { ...m.rotas, dismissAll: jest.fn(), dismissTo: jest.fn() }, useLocalSearchParams: () => m.params, useFocusEffect: jest.fn() };
+  return { router: { ...m.rotas, dismissAll: jest.fn(), canDismiss: () => true, dismissTo: jest.fn() }, useLocalSearchParams: () => m.params, useFocusEffect: jest.fn() };
 });
 jest.mock('@/data/armazenamento', () => require('../../test/mocks').armazenamentoMock);
 // Galeria do sistema (react-native-image-picker) trocada por uma foto pequena já reduzida.
@@ -35,6 +35,7 @@ const API: Record<string, unknown> = {
 // Cliente da API simulado (o mock global de '@/data/servidor' vem de test/setup-nativos.ts).
 beforeEach(() => {
   servidorMock.chamar.mockImplementation(async (_m: string, caminho: string, corpo?: { senha?: string }) => {
+    if (caminho === '/professor/login' && corpo?.senha === 'bloq') throw Object.assign(new servidorMock.ErroEnvio('Muitas tentativas. Tente de novo em 15 min.', 'recusado'), { status: 429 });
     if (caminho === '/professor/login' && corpo?.senha !== 'certa') throw Object.assign(new servidorMock.ErroEnvio('E-mail ou senha incorretos.', 'recusado'), { status: 401 });
     return API[caminho];
   });
@@ -61,6 +62,9 @@ describe('Professor', () => {
     await fireEvent.changeText(screen.getByLabelText(/^Senha/), 'errada');
     await fireEvent.press(screen.getByRole('button', { name: 'Entrar' }));
     expect(await screen.findByText(/E-mail ou senha incorretos/)).toBeTruthy();
+    await fireEvent.changeText(screen.getByLabelText(/^Senha/), 'bloq');
+    await fireEvent.press(screen.getByRole('button', { name: 'Entrar' }));
+    expect(await screen.findByText(/Muitas tentativas\. Tente de novo em 15 min\./)).toBeTruthy();
     await fireEvent.changeText(screen.getByLabelText(/^Senha/), 'certa');
     await fireEvent.press(screen.getByRole('button', { name: 'Entrar' }));
     await screen.findByRole('button', { name: 'Entrar' });

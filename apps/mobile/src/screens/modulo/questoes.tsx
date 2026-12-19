@@ -18,7 +18,8 @@ export function Questoes({ m }: { m: Modulo }) {
   const c = t.colors;
   const { dados, atualizarDados } = useEstadoApp();
   const p = progresso(dados, m.id);
-  const [salvoEm, setSalvoEm] = useState('');
+  const [salvou, setSalvou] = useState(false);
+  const salvoEm = salvou ? `Salvo ${dados.pendencias[0]?.hora ?? ''} · ${dados.pendencias.length} pendente(s)` : '';
   const [textos, setTextos] = useState<Record<string, string>>(() =>
     Object.fromEntries(m.questoes.filter((q) => q.tipo === 'pratica').map((q) => [q.id, String(p.respostas[q.id] ?? '')])),
   );
@@ -28,10 +29,9 @@ export function Questoes({ m }: { m: Modulo }) {
       const atual = progresso(d, m.id);
       const novo = { ...atual, respostas: { ...atual.respostas, [qid]: valor }, fim: atual.fim || fim };
       const resumo = novo.fim ? 'Finalizada' : `${respondidas(m, novo)} de ${m.questoes.length} respondidas`;
-      const out = salvarProgresso(d, m, novo, { tipo: 'Questão', resumo });
-      setSalvoEm(`Salvo ${out.pendencias[0]?.hora ?? ''} · ${out.pendencias.length} pendente(s)`);
-      return out;
+      return salvarProgresso(d, m, novo, { tipo: 'Questão', resumo });
     });
+    setSalvou(true);
   };
   const salvarTextos = (fim = false) => {
     const praticas = Object.entries(textos);

@@ -21,7 +21,7 @@ export function MenuProfessor({ aberto, onFechar, turma }: { aberto: boolean; on
   const fazerSair = () => {
     onFechar();
     sairProf();
-    router.dismissAll();
+    if (router.canDismiss()) router.dismissAll();
     router.replace('/acesso');
     AccessibilityInfo.announceForAccessibility('Você saiu.');
   };

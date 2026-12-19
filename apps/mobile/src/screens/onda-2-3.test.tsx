@@ -5,7 +5,7 @@ import { renderTela } from '../../test/render';
 
 jest.mock('expo-router', () => {
   const m = require('../../test/mocks');
-  return { router: { ...m.rotas, dismissTo: jest.fn(), dismissAll: jest.fn() }, useLocalSearchParams: () => m.params };
+  return { router: { ...m.rotas, dismissTo: jest.fn(), dismissAll: jest.fn(), canDismiss: () => true }, useLocalSearchParams: () => m.params };
 });
 jest.mock('@/data/armazenamento', () => require('../../test/mocks').armazenamentoMock);
 
