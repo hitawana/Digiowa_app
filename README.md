@@ -56,7 +56,7 @@ O aluno usa o app no celular ou no tablet. Todas as telas mostram, em texto, o e
 
 O aluno não se cadastra e não edita os dados do próprio perfil: eles vêm da lista da turma.
 
-### Professor (esboço)
+### Professor
 
 O professor é a ponta online do sistema. Ele entra com e-mail e senha e só enxerga as turmas vinculadas a ele. A API já atende o perfil: lista as turmas e os alunos, recebe o pacote do módulo, libera o módulo para a turma, mostra os recibos de entrega, reenvia para quem ainda não recebeu e reúne as respostas sincronizadas.
 
@@ -64,10 +64,10 @@ As telas do professor no app usam o mesmo Design System do aluno:
 
 | Tela | Como professor, eu… |
 | --- | --- |
-| Painel da turma | escolho a turma e vejo, por módulo, quantos alunos estão em Enviado, Baixado e Recebido; reenvio para quem falta |
+| Painel da turma | escolho a turma e vejo, por módulo, quantos alunos estão em Enviado, Baixado, Recebido, Deslogado e Nunca acessou; filtro a lista de alunos por estado e reenvio para quem falta |
 | Aluno na turma | vejo o estado de cada módulo, as respostas e a nota; valido as respostas com foto como certas ou erradas |
 | Módulos | vejo os módulos e suas versões e libero um módulo para a turma, com confirmação |
-| Editar módulo | corrijo texto, alternativas e gabarito, e insiro foto na aula com descrição |
+| Editar módulo | corrijo texto, alternativas e gabarito e insiro foto na aula com descrição; salvo como rascunho no aparelho ou envio uma nova versão |
 
 ### Administrativo
 
@@ -118,10 +118,15 @@ O embasamento está organizado em três blocos, um para cada grupo de hipóteses
 ## Artefato
 
 <p align="center">
-  <a href="docs/midia/digiowa-demo-mockup.mp4">
-    <img src="docs/midia/digiowa-demo-mockup.webp" width="270" alt="Demonstração do app do aluno no emulador: acesso pela matrícula, módulos, menu, abertura de módulo, questão e ajuste de alto contraste">
+  <a href="docs/midia/digiowa-professor-mockup.mp4">
+    <img src="docs/midia/digiowa-professor-mockup.webp" width="270" alt="Demonstração do app do professor no emulador: acesso por e-mail e senha, painel da turma com os estados de entrega, filtro dos alunos por estado, edição do módulo com texto da aula, foto, alternativa e gabarito, e rascunho salvo para editar depois">
+  </a>
+  <a href="docs/midia/digiowa-aluno-mockup.mp4">
+    <img src="docs/midia/digiowa-aluno-mockup.webp" width="270" alt="Demonstração do app do aluno no emulador: acesso por turma e número de chamada, módulos, abertura do módulo, aula, questão respondida e ajustes de alto contraste e fonte para dislexia aplicados ao texto da aula">
   </a>
 </p>
+
+À esquerda, o app do professor; à direita, o app do aluno.
 
 Cada mecanismo do app sustenta uma ou mais hipóteses:
 
@@ -163,6 +168,8 @@ Cada mecanismo do app sustenta uma ou mais hipóteses:
 - Android SDK, com `ANDROID_HOME` definido, o emulador e uma AVD
 
 ### Comandos
+
+Antes da primeira execução, copie `apps/api/.env.example` para `apps/api/.env` e preencha `JWT_SEGREDO` com um valor novo de pelo menos 32 caracteres. O próprio modelo traz o comando para gerá-lo.
 
 ```bash
 npm install
