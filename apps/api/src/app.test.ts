@@ -42,7 +42,7 @@ const req = async (metodo: string, url: string, corpo?: unknown, token?: string)
 
 before(async () => {
   banco = await bancoEmbutido();
-  assert.deepEqual(await migrar(banco), ['001_inicial', '002_perfis', '003_acompanhamento', '004_tentativas_login', '005_token_turma', '006_codigo_pessoal']);
+  assert.deepEqual(await migrar(banco), ['001_inicial', '002_perfis', '003_acompanhamento', '004_tentativas_login', '005_token_turma', '006_codigo_pessoal', '007_sessao_professor']);
   assert.deepEqual(await migrar(banco), [], 'migração não roda duas vezes');
   await banco.query("INSERT INTO administradores (email, nome, senha_hash) VALUES ('admin@escola.test', 'Adm', $1)", [hashSenha('senha-admin')]);
   app = criarApp({ banco, segredo: 'teste', urlPublica: 'http://10.0.2.2:3333', push: { enviar: async (m) => (pushes.push(...m), m.map(() => (erroPush ? { ok: false as const, erro: erroPush } : { ok: true as const }))) } });
@@ -282,7 +282,7 @@ test('migração 005 dá token às turmas que já existiam', async () => {
       await b.query('INSERT INTO schema_migracoes (nome) VALUES ($1)', [m.nome]);
     }
     await b.query("INSERT INTO turmas (codigo, prefixo, vagas) VALUES ('A', 'A', 1), ('B', 'B', 1)");
-    assert.deepEqual(await migrar(b), ['005_token_turma', '006_codigo_pessoal']);
+    assert.deepEqual(await migrar(b), ['005_token_turma', '006_codigo_pessoal', '007_sessao_professor']);
     const ts = await b.query<{ token_acesso: string; token_versao: number }>('SELECT token_acesso, token_versao FROM turmas ORDER BY id');
     assert.ok(ts.every((t) => isTokenTurma(t.token_acesso) && t.token_versao === 1));
     assert.notEqual(ts[0].token_acesso, ts[1].token_acesso);
@@ -348,4 +348,63 @@ test('importação sem data não cria código; data inválida é recusada; token
   for (let i = 1; i < TOKEN_MAX_FALHAS; i++) assert.equal((await tentar()).status, 404);
   assert.equal((await tentar()).status, 429);
   assert.equal((await req('POST', '/aluno/turma', { token: tokenTurma })).status, 200, 'outro endereço não é afetado');
+});
+
+test('administrativo: desbloqueia professor e aluno, libera a rede e vê o token e o acesso dos alunos', async () => {
+  // Professor bloqueado após 4 falhas; o Admin vê o bloqueio e libera antes dos 15 min.
+  for (let i = 0; i < LOGIN_MAX_FALHAS; i++) await req('POST', '/professor/login', { email: 'bloq@escola.test', senha: 'errada' });
+  const bloq = (await req('GET', '/admin/professores', undefined, tokenAdmin)).body.find((p: any) => p.email === 'bloq@escola.test');
+  assert.ok(bloq.bloqueado_ate, 'listagem mostra o bloqueio');
+  assert.equal((await req('POST', `/admin/professores/${bloq.id}/desbloquear`, undefined, tokenProf)).status, 403, 'só o administrativo');
+  assert.deepEqual((await req('POST', `/admin/professores/${bloq.id}/desbloquear`, undefined, tokenAdmin)).body, { desbloqueado: true });
+  assert.equal((await req('POST', '/professor/login', { email: 'bloq@escola.test', senha: 'senha-boa-123' })).status, 200);
+  assert.equal((await req('POST', '/admin/professores/9999/desbloquear', undefined, tokenAdmin)).status, 404);
+
+  // Aluno bloqueado pelo código errado: aparece na lista do Admin e é liberado.
+  for (let i = 0; i < LOGIN_MAX_FALHAS; i++) await loginAluno('JDI1301012000');
+  let lista: any[] = (await req('GET', `/admin/turmas/${turmaId}/alunos`, undefined, tokenAdmin)).body;
+  const bruno = lista.find((a: any) => a.matricula === 'JDI-13');
+  assert.ok(bruno.bloqueado_ate);
+  assert.equal(bruno.tem_codigo, true);
+  assert.ok(['ativo', 'deslogado', 'nunca_acessou'].includes(bruno.acesso));
+  assert.equal(lista.find((a: any) => a.matricula === 'JDI-12').bloqueado_ate, null);
+  assert.equal((await req('GET', `/admin/turmas/${turmaId}/alunos`, undefined, tokenProf)).status, 403);
+  assert.deepEqual((await req('POST', `/admin/turmas/${turmaId}/alunos/JDI-13/desbloquear`, undefined, tokenAdmin)).body, { desbloqueado: true });
+  assert.equal((await loginAluno('JDI1314072011')).status, 200);
+  lista = (await req('GET', `/admin/turmas/${turmaId}/alunos`, undefined, tokenAdmin)).body;
+  assert.equal(lista.find((a: any) => a.matricula === 'JDI-13').bloqueado_ate, null);
+  assert.ok(lista.find((a: any) => a.matricula === 'JDI-13').ultimo_acesso_em, 'login atualiza o último acesso');
+  assert.equal((await req('POST', `/admin/turmas/${turmaId}/alunos/JDI-99/desbloquear`, undefined, tokenAdmin)).status, 404);
+
+  // Rede bloqueada pelo token errado (teste anterior): o Admin libera.
+  assert.equal((await req('POST', '/admin/bloqueios/rede/liberar', undefined, tokenAdmin)).body.liberados, 1);
+  const depois = await app.request('/aluno/turma', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.9' }, body: JSON.stringify({ token: tokenTurma }) });
+  assert.equal(depois.status, 200);
+
+  // Token da turma visto pelo Admin é o mesmo que o professor vê.
+  const doAdmin = await req('GET', `/admin/turmas/${turmaId}/token`, undefined, tokenAdmin);
+  assert.equal(doAdmin.status, 200);
+  assert.equal(doAdmin.body.token, (await req('GET', `/turmas/${turmaId}/token`, undefined, tokenProf)).body.token);
+  assert.equal((await req('GET', `/admin/turmas/${turmaId}/token`, undefined, tokenProf)).status, 403);
+  assert.equal((await req('GET', '/admin/turmas/9999/token', undefined, tokenAdmin)).status, 404);
+});
+
+test('reset de senha pelo administrativo: senha antiga e sessão antiga deixam de valer', async () => {
+  const [p] = (await req('GET', '/admin/professores', undefined, tokenAdmin)).body.filter((x: any) => x.email === 'bloq@escola.test');
+  const antes = (await req('POST', '/professor/login', { email: 'bloq@escola.test', senha: 'senha-boa-123' })).body.token;
+  assert.equal((await req('GET', '/turmas', undefined, antes)).status, 200);
+  for (let i = 0; i < LOGIN_MAX_FALHAS; i++) await req('POST', '/professor/login', { email: 'bloq@escola.test', senha: 'errada' });
+  assert.equal((await req('PUT', `/admin/professores/${p.id}/senha`, { senha: 'curta' }, tokenAdmin)).status, 400);
+  assert.equal((await req('PUT', `/admin/professores/${p.id}/senha`, { senha: 'senha-nova-456' }, antes)).status, 403);
+  assert.equal((await req('PUT', '/admin/professores/9999/senha', { senha: 'senha-nova-456' }, tokenAdmin)).status, 404);
+  const r = await req('PUT', `/admin/professores/${p.id}/senha`, { senha: 'senha-nova-456' }, tokenAdmin);
+  assert.deepEqual(r.body, { ok: true, nome: 'Bloq' });
+  const encerrada = await req('GET', '/turmas', undefined, antes);
+  assert.equal(encerrada.status, 401, 'sessão aberta com a senha antiga cai');
+  assert.match(encerrada.body.erro, /senha foi trocada/);
+  assert.equal((await req('POST', '/professor/login', { email: 'bloq@escola.test', senha: 'senha-boa-123' })).status, 401, 'senha antiga não entra');
+  assert.equal((await req('POST', '/professor/login', { email: 'bloq@escola.test', senha: 'senha-nova-456' })).status, 200, 'o reset também tira o bloqueio');
+  assert.equal((await req('GET', '/turmas', undefined, tokenProf)).status, 200, 'outros professores não são afetados');
+  const semVersao = await emitirToken({ papel: 'professor', id: profId } as never, 'teste');
+  assert.equal((await req('GET', '/turmas', undefined, semVersao)).status, 401, 'token anterior à 7.6 não vale');
 });

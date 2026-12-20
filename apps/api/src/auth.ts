@@ -23,7 +23,8 @@ export const gerarTokenTurma = () =>
 
 export type Sessao =
   | { papel: 'admin'; id: number }
-  | { papel: 'professor'; id: number }
+  /** sessao_versao: o reset de senha pelo Administrativo sobe a versão e encerra as sessões (7.6). */
+  | { papel: 'professor'; id: number; sessao_versao: number }
   /**
    * token_versao: versão do token da turma no login (token novo da turma invalida a sessão, 7.3);
    * sessao_versao: versão da sessão do aluno (Sair invalida as sessões dele, 7.4).

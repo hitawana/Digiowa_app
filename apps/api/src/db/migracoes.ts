@@ -160,6 +160,12 @@ export const MIGRACOES: { nome: string; sql: string; depois?: (tx: Banco) => Pro
     ALTER TABLE alunos ADD COLUMN sessao_versao INTEGER NOT NULL DEFAULT 1
     `,
   },
+  {
+    // Fase 7 (7.6): versão da sessão do professor (o reset de senha pelo Administrativo sobe a
+    // versão e encerra as sessões abertas com a senha antiga).
+    nome: '007_sessao_professor',
+    sql: `ALTER TABLE professores ADD COLUMN sessao_versao INTEGER NOT NULL DEFAULT 1`,
+  },
 ];
 
 export async function migrar(b: Banco): Promise<string[]> {

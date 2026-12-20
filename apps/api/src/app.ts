@@ -68,7 +68,7 @@ const limiteDoCorpo = (metodo: string, caminho: string) =>
 export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
   const app = new Hono<Env>();
   const admin = exigir('admin', segredo);
-  const prof = exigir('professor', segredo);
+  const profJwt = exigir('professor', segredo);
   const alunoJwt = exigir('aluno', segredo);
   const sessao = (c: { get: (k: 'sessao') => Sessao }) => c.get('sessao');
   /**
@@ -89,6 +89,20 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
       }
       if (Number(v.sessao_versao) !== s.sessao_versao) {
         barrado = c.json({ erro: 'Sessão encerrada. Entre de novo.' }, 401);
+        return;
+      }
+      await next();
+    });
+    return barrado ?? r;
+  };
+  /** Professor: além do JWT, a versão da sessão tem de ser a atual (reset de senha pelo Administrativo, 7.6). */
+  const prof = async (c: Context<Env>, next: Next) => {
+    let barrado: Response | undefined;
+    const r = await profJwt(c, async () => {
+      const s = sessao(c) as Extract<Sessao, { papel: 'professor' }>;
+      const [v] = await db.query<{ sessao_versao: number }>('SELECT sessao_versao FROM professores WHERE id = $1', [s.id]);
+      if (!v || Number(v.sessao_versao) !== s.sessao_versao) {
+        barrado = c.json({ erro: 'Sessão encerrada: a senha foi trocada. Entre de novo.' }, 401);
         return;
       }
       await next();
@@ -180,11 +194,13 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     const chave = `${papel}:${emailNorm}`;
     const bloqueio = await bloqueada(c, chave);
     if (bloqueio) return bloqueio;
-    const [p] = await db.query<{ id: number; nome: string; senha_hash: string }>(`SELECT id, nome, senha_hash FROM ${tabela} WHERE email = $1`, [emailNorm]);
+    const colunas = tabela === 'professores' ? 'id, nome, senha_hash, sessao_versao' : 'id, nome, senha_hash';
+    const [p] = await db.query<{ id: number; nome: string; senha_hash: string; sessao_versao?: number }>(`SELECT ${colunas} FROM ${tabela} WHERE email = $1`, [emailNorm]);
     const certa = conferirSenha(senha, p?.senha_hash ?? HASH_FALSO);
     if (!p || !certa) return (await falhou(c, chave, LOGIN_MAX_FALHAS)) ?? c.json({ erro: 'E-mail ou senha incorretos.' }, 401);
     await acertou(chave);
-    return c.json({ token: await emitirToken({ papel, id: Number(p.id) }, segredo, 1), nome: p.nome });
+    const s: Sessao = papel === 'professor' ? { papel, id: Number(p.id), sessao_versao: Number(p.sessao_versao) } : { papel, id: Number(p.id) };
+    return c.json({ token: await emitirToken(s, segredo, 1), nome: p.nome });
   };
   app.post('/professor/login', loginPorSenha('professores', 'professor'));
   app.post('/admin/login', loginPorSenha('administradores', 'admin'));
@@ -245,7 +261,8 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
   app.get('/admin/professores', admin, async (c) =>
     c.json(
       await db.query(
-        `SELECT p.id, p.email, p.nome, coalesce(array_agg(t.codigo ORDER BY t.codigo) FILTER (WHERE t.id IS NOT NULL), '{}') AS turmas
+        `SELECT p.id, p.email, p.nome, coalesce(array_agg(t.codigo ORDER BY t.codigo) FILTER (WHERE t.id IS NOT NULL), '{}') AS turmas,
+                (SELECT tl.bloqueado_ate FROM tentativas_login tl WHERE tl.chave = 'professor:' || p.email AND tl.bloqueado_ate > now()) AS bloqueado_ate
          FROM professores p LEFT JOIN professor_turma pt ON pt.professor_id = p.id LEFT JOIN turmas t ON t.id = pt.turma_id
          GROUP BY p.id ORDER BY p.nome`,
       ),
@@ -262,6 +279,38 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
       email.trim().toLowerCase(), nome.trim(), hashSenha(senha),
     ]);
     return c.json(p, 201);
+  });
+
+  // --- Apoio à autenticação (7.6) ---------------------------------------------
+  const professorPorId = async (id: string | undefined) =>
+    (await db.query<{ id: number; email: string; nome: string }>('SELECT id, email, nome FROM professores WHERE id = $1', [Number(id) || 0]))[0];
+
+  // Reset de senha: o professor procura o responsável. A senha nova encerra as sessões abertas
+  // (versão da sessão sobe) e tira o bloqueio de login, se houver.
+  app.put('/admin/professores/:id/senha', admin, async (c) => {
+    const p = await professorPorId(c.req.param('id'));
+    if (!p) return c.json({ erro: 'Professor não encontrado.' }, 404);
+    const { senha } = await c.req.json().catch(() => ({}));
+    if (typeof senha !== 'string' || senha.length < 8 || senha.length > 200) return c.json({ erro: 'Informe a senha nova (mínimo 8 caracteres).' }, 400);
+    await db.transacao(async (tx) => {
+      await tx.query('UPDATE professores SET senha_hash = $2, sessao_versao = sessao_versao + 1 WHERE id = $1', [p.id, hashSenha(senha)]);
+      await tx.query('DELETE FROM tentativas_login WHERE chave = $1', [`professor:${p.email}`]);
+    });
+    return c.json({ ok: true, nome: p.nome });
+  });
+
+  // Desbloqueio antes dos 15 min (o bloqueio de alguém que errou de propósito trava a conta de outro).
+  app.post('/admin/professores/:id/desbloquear', admin, async (c) => {
+    const p = await professorPorId(c.req.param('id'));
+    if (!p) return c.json({ erro: 'Professor não encontrado.' }, 404);
+    const r = await db.query('DELETE FROM tentativas_login WHERE chave = $1 RETURNING chave', [`professor:${p.email}`]);
+    return c.json({ desbloqueado: r.length > 0 });
+  });
+
+  // Token errado repetido bloqueia o endereço de rede (a escola costuma sair por um IP só): libera todos.
+  app.post('/admin/bloqueios/rede/liberar', admin, async (c) => {
+    const r = await db.query("DELETE FROM tentativas_login WHERE chave LIKE 'token:%' AND bloqueado_ate > now() RETURNING chave");
+    return c.json({ liberados: r.length });
   });
 
   app.get('/admin/turmas', admin, async (c) =>
@@ -305,6 +354,37 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
       return { token: nova.token, versao: Number(nova.versao), sessoes_encerradas: saiu.length };
     });
     return c.json(r);
+  });
+
+  // Token atual da turma (o Administrativo confere o que o professor passou; nunca vai em listagens).
+  app.get('/admin/turmas/:id/token', admin, async (c) => {
+    const t = await turmaPorId(c.req.param('id'));
+    if (!t) return c.json({ erro: 'Turma não encontrada.' }, 404);
+    const [r] = await db.query<{ token: string; versao: number }>('SELECT token_acesso AS token, token_versao AS versao FROM turmas WHERE id = $1', [t.id]);
+    return c.json({ token: r.token, versao: Number(r.versao) } satisfies TokenDaTurma);
+  });
+
+  // Alunos com a situação de acesso (pendência da 5.2): código cadastrado, acesso e bloqueio do código.
+  app.get('/admin/turmas/:id/alunos', admin, async (c) => {
+    const t = await turmaPorId(c.req.param('id'));
+    if (!t) return c.json({ erro: 'Turma não encontrada.' }, 404);
+    return c.json(
+      await db.query(
+        `SELECT a.matricula, a.nome, a.codigo_hash IS NOT NULL AS tem_codigo, ${ACESSO} AS acesso, a.primeiro_acesso_em, a.ultimo_acesso_em,
+                (SELECT tl.bloqueado_ate FROM tentativas_login tl WHERE tl.chave = 'aluno:' || a.turma_id || ':' || a.matricula AND tl.bloqueado_ate > now()) AS bloqueado_ate
+         FROM alunos a WHERE a.turma_id = $1 ORDER BY a.id`,
+        [t.id],
+      ),
+    );
+  });
+
+  app.post('/admin/turmas/:id/alunos/:matricula/desbloquear', admin, async (c) => {
+    const t = await turmaPorId(c.req.param('id'));
+    if (!t) return c.json({ erro: 'Turma não encontrada.' }, 404);
+    const [a] = await db.query<{ matricula: string }>('SELECT matricula FROM alunos WHERE turma_id = $1 AND matricula = $2', [t.id, c.req.param('matricula')]);
+    if (!a) return c.json({ erro: 'Aluno não encontrado.' }, 404);
+    const r = await db.query('DELETE FROM tentativas_login WHERE chave = $1 RETURNING chave', [`aluno:${t.id}:${a.matricula}`]);
+    return c.json({ desbloqueado: r.length > 0 });
   });
 
   // A matrícula fica presa à turma (prefixo-número): cada aluno pertence a uma turma só.
