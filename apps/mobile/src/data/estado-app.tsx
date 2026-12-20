@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AccessibilityInfo } from 'react-native';
 
@@ -10,7 +11,6 @@ import { Platform } from 'react-native';
 import { dadosDeExemplo, dadosVazios, moduloPorId, partes, type DadosAluno } from './aluno';
 import { apagar, gravar, ler } from './armazenamento';
 import { MODULOS, PACOTES_INICIAIS } from './fixtures/modulos';
-import type { Turma } from './fixtures/turmas';
 import { obterTokenPush, useGatilhoPush } from './push';
 import { useRedeReal } from './rede-real';
 import * as repo from './repositorio';
@@ -32,6 +32,16 @@ export interface Sessao {
   turma: string;
   mat: string;
 }
+/** Turma como a API devolve no login (código e sigla). */
+export interface TurmaDoAluno {
+  codigo: string;
+  prefixo: string;
+}
+/**
+ * Como o aluno entrou: com internet (token da API) ou sem internet pelo verificador local
+ * (token da turma + código ficam só na memória, para entrar na API quando a rede voltar).
+ */
+export type AcessoAluno = { jwt: string } | { credenciais: { token: string; codigo: string } };
 export interface PrefsLab {
   lab2d: boolean;
   setas3d: boolean;
@@ -72,11 +82,14 @@ interface EstadoApp {
   apresentacaoVista: boolean;
   marcarApresentacao: () => void;
   turmaLocal: TurmaLocal | null;
-  receberTurma: (t: Turma) => void;
+  receberTurma: (t: TurmaDoAluno) => void;
   sessao: Sessao | null;
   nomeAluno: string | null;
-  entrar: (t: Turma, mat: string, numero: number) => string;
+  entrar: (t: TurmaDoAluno, mat: string, nome: string, acesso: AcessoAluno) => void;
   sair: () => void;
+  /** Motivo da última saída forçada (token novo da turma, Sair em outro aparelho), para a tela de acesso. */
+  avisoAcesso: string | null;
+  limparAvisoAcesso: () => void;
   prefsLab: PrefsLab;
   setPrefsLab: (p: Partial<PrefsLab>) => void;
   /** Progresso e pendências do aluno da sessão (isolados por turma + matrícula). */
@@ -142,28 +155,58 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
   // --- Ligação com a API: token do aluno, aparelho registrado e comandos pendentes ---------------
   const chaveToken = aluno ? `token.${aluno}` : null;
   const tokenAtual = useCallback(() => (chaveToken ? ler<string | null>(chaveToken, null) : null), [chaveToken]);
-  /** Token do aluno na API; entra de novo se não houver. null = sem rede ou matrícula recusada. */
+  // Entrada sem internet (verificador local): token da turma + código só na memória, até a rede voltar.
+  const credenciais = useRef<{ token: string; codigo: string } | null>(null);
+  const [avisoAcesso, setAvisoAcesso] = useState<string | null>(null);
+  const limparAvisoAcesso = useCallback(() => setAvisoAcesso(null), []);
+  /**
+   * Sessão revogada pela API (token novo da turma, Sair em outro aparelho, token vencido): volta para
+   * a tela do token. Progresso e pendências ficam no aparelho e seguem quando o aluno entrar de novo.
+   */
+  const revogar = useCallback(
+    (motivo: string) => {
+      if (aluno) apagar(`aparelho.${aluno}`);
+      credenciais.current = null;
+      setSessao(null);
+      apagar('sessao');
+      setAvisoAcesso(motivo);
+      router.replace('/acesso');
+      AccessibilityInfo.announceForAccessibility(motivo);
+    },
+    [aluno],
+  );
+  /** Token do aluno na API. Sem token guardado, entra com as credenciais da entrada offline; sem elas, a sessão acabou. */
   const garantirToken = useCallback(async (): Promise<string | null> => {
     if (!sessao || !chaveToken) return null;
     const t = tokenAtual();
     if (t) return t;
-    const r = await entrarNaApi(sessao.turma, sessao.mat);
-    gravar(chaveToken, r.token);
-    // Token novo: registra o aparelho de novo para a API marcar a sessão como ativa.
-    apagar(`aparelho.${sessao.turma}|${sessao.mat}`);
-    setAlunos((lista) => {
-      const novo = { ...lista, [`${sessao.turma}|${sessao.mat}`]: { nome: r.aluno.nome } };
-      gravar('alunos', novo);
-      return novo;
-    });
-    return r.token;
-  }, [sessao, chaveToken, tokenAtual]);
-  /** Token vencido ou recusado: apaga para entrar de novo na próxima vez. */
+    const cred = credenciais.current;
+    if (!cred) {
+      revogar('Sua sessão terminou. Entre de novo com o token da turma e o seu código.');
+      return null;
+    }
+    try {
+      const r = await entrarNaApi(cred.token, cred.codigo);
+      credenciais.current = null;
+      gravar(chaveToken, r.token);
+      // Token novo: registra o aparelho de novo para a API marcar a sessão como ativa.
+      apagar(`aparelho.${aluno}`);
+      return r.token;
+    } catch (e) {
+      const status = (e as { status?: number }).status;
+      // Token da turma trocado ou código não confere mais: precisa entrar de novo.
+      if (status === 401 || status === 404) revogar('O token da turma mudou. Peça o novo ao professor e entre de novo.');
+      throw e;
+    }
+  }, [sessao, chaveToken, tokenAtual, aluno, revogar]);
+  /** 401 da API: o token guardado não vale mais. Sem credenciais em memória, volta para a tela do token. */
   const tratarErroApi = useCallback(
     (e: unknown) => {
-      if ((e as { status?: number }).status === 401 && chaveToken) apagar(chaveToken);
+      if ((e as { status?: number }).status !== 401 || !chaveToken) return;
+      apagar(chaveToken);
+      if (!credenciais.current) revogar((e as Error).message || 'Sua sessão terminou. Entre de novo.');
     },
-    [chaveToken],
+    [chaveToken, revogar],
   );
   // Identificador desta instalação do app (um aparelho pode trocar de aluno).
   const [instalacao] = useState(() => {
@@ -404,7 +447,7 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
   }, [turmaLocal, semearCatalogo]);
 
   const receberTurma = useCallback(
-    (t: Turma) => {
+    (t: TurmaDoAluno) => {
       semearCatalogo();
       const local = { codigo: t.codigo, prefixo: t.prefixo, recebidaEm: hora() };
       setTurma(local);
@@ -413,22 +456,27 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
     [semearCatalogo],
   );
 
-  const entrar = useCallback(
-    (t: Turma, mat: string, numero: number) => {
-      const chave = `${t.codigo}|${mat}`;
-      const nome = alunos[chave]?.nome ?? t.nomes[numero] ?? `Aluno ${numero}`;
-      if (!alunos[chave]) {
-        const lista = { ...alunos, [chave]: { nome } };
-        setAlunos(lista);
-        gravar('alunos', lista);
-      }
-      const s = { turma: t.codigo, mat };
-      setSessao(s);
-      gravar('sessao', s);
-      return nome;
-    },
-    [alunos],
-  );
+  const entrar = useCallback((t: TurmaDoAluno, mat: string, nome: string, acesso: AcessoAluno) => {
+    const chave = `${t.codigo}|${mat}`;
+    setAlunos((lista) => {
+      const novo = { ...lista, [chave]: { nome } };
+      gravar('alunos', novo);
+      return novo;
+    });
+    if ('jwt' in acesso) {
+      credenciais.current = null;
+      gravar(`token.${chave}`, acesso.jwt);
+      // Sessão nova na API: registra o aparelho de novo para o acesso aparecer como ativo.
+      apagar(`aparelho.${chave}`);
+    } else {
+      credenciais.current = acesso.credenciais;
+      apagar(`token.${chave}`);
+    }
+    setAvisoAcesso(null);
+    const s = { turma: t.codigo, mat };
+    setSessao(s);
+    gravar('sessao', s);
+  }, []);
 
   const sair = useCallback(() => {
     // Avisa a API (acesso passa a "deslogado"); sem rede, segue offline do mesmo jeito.
@@ -438,6 +486,7 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
       apagar(`aparelho.${aluno}`);
       apagar(`token.${aluno}`);
     }
+    credenciais.current = null;
     setSessao(null);
     apagar('sessao');
   }, [tokenAtual, rede, instalacao, aluno]);
@@ -463,6 +512,8 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
       nomeAluno: sessao ? (alunos[`${sessao.turma}|${sessao.mat}`]?.nome ?? null) : null,
       entrar,
       sair,
+      avisoAcesso,
+      limparAvisoAcesso,
       prefsLab,
       setPrefsLab,
       dados,
@@ -477,7 +528,7 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
       limparEnvio,
       semearExemplo,
     }),
-    [rede, redeSimulada, apresentacaoVista, marcarApresentacao, turmaLocal, receberTurma, sessao, alunos, entrar, sair, prefsLab, setPrefsLab, dados, atualizarDados, baixas, falhas, baixarDeNovo, receberCorrompido, envio, enviarPendencias, limparEnvio, semearExemplo],
+    [rede, redeSimulada, apresentacaoVista, marcarApresentacao, turmaLocal, receberTurma, sessao, alunos, entrar, sair, avisoAcesso, limparAvisoAcesso, prefsLab, setPrefsLab, dados, atualizarDados, baixas, falhas, baixarDeNovo, receberCorrompido, envio, enviarPendencias, limparEnvio, semearExemplo],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

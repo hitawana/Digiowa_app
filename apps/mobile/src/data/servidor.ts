@@ -1,5 +1,5 @@
 import { isBaixarPacoteCommand, type BaixarPacoteCommand, type CommandState, type RespostaEnviada } from '@digiowa/contract';
-import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
+import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 
 /**
@@ -11,6 +11,8 @@ export const SERVIDOR = process.env.EXPO_PUBLIC_API_URL ?? 'http://10.0.2.2:3333
 const TEMPO_LIMITE = 8_000;
 
 export const sha256 = (texto: string) => digestStringAsync(CryptoDigestAlgorithm.SHA256, texto);
+/** Sal aleatório (verificador local da entrada offline). */
+export const salAleatorio = () => randomUUID();
 
 /** Baixa o pacote para o cache do app (expo-file-system) e devolve o texto. */
 export async function baixarPacote(url: string): Promise<string> {
@@ -72,7 +74,11 @@ export interface LoginAluno {
   token: string;
   aluno: { nome: string; matricula: string };
 }
-export const entrarNaApi = (turma: string, matricula: string) => chamar<LoginAluno>('POST', '/aluno/login', { turma, matricula });
+/** Tela 1: confere o token da turma e devolve a turma e a sigla (para as instruções). */
+export const conferirTokenTurma = (token: string) => chamar<{ turma: { codigo: string; prefixo: string } }>('POST', '/aluno/turma', { token });
+/** Tela 2: token da turma + código pessoal (sigla + número + DDMMAAAA). */
+export const entrarNaApi = (token: string, codigo: string) =>
+  chamar<LoginAluno & { turma: { codigo: string; prefixo: string } }>('POST', '/aluno/login', { token, codigo });
 /** token_push null = sem permissão ou sem token ainda (a API mantém o último que recebeu). */
 export const registrarAparelho = (token: string, instalacao: string, plataforma: string, tokenPush: string | null = null) =>
   chamar('POST', '/aparelhos', { instalacao, plataforma, token_push: tokenPush }, token);

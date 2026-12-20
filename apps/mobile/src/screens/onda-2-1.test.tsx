@@ -1,13 +1,16 @@
 import { fireEvent, screen } from '@testing-library/react-native';
 
-import { armazenamentoMock, memoria, rotas } from '../../test/mocks';
+import { useEffect } from 'react';
+
+import { armazenamentoMock, memoria, redeReal, rotas, servidorMock } from '../../test/mocks';
 import { renderTela } from '../../test/render';
 
 jest.mock('expo-router', () => ({ router: require('../../test/mocks').rotas }));
 jest.mock('@/data/armazenamento', () => require('../../test/mocks').armazenamentoMock);
 
-import { conferirMatricula, mascararMatricula } from '@/data/matricula';
-import { Acesso } from '@/screens/acesso';
+import { useEstadoApp } from '@/data/estado-app';
+import { conferirVerificador, criarVerificador } from '@/data/verificador';
+import { Acesso, mascararToken } from '@/screens/acesso';
 import { Ajuda } from '@/screens/ajuda';
 import { Ajustes } from '@/screens/ajustes';
 import { Apresentacao } from '@/screens/apresentacao';
@@ -30,32 +33,104 @@ describe('Apresentação', () => {
   });
 });
 
+// SHA-256 de verdade (o do app vem do expo-crypto, nativo); os testes rodam no Node.
+const { createHash } = require('crypto') as { createHash: (alg: string) => { update: (t: string) => { digest: (e: 'hex') => string } } };
+const hashReal = async (t: string) => createHash('sha256').update(t).digest('hex');
+const TOKEN = 'ABCD2345';
+
+/** Rede simulada da tela (o acesso com internet precisa de "online"). */
+function ComRede({ rede, children }: { rede: 'online' | 'offline'; children: React.ReactNode }) {
+  const { setRede } = useEstadoApp();
+  useEffect(() => setRede(rede), [setRede, rede]);
+  return <>{children}</>;
+}
+
+async function ateOCodigo() {
+  await fireEvent.changeText(screen.getByLabelText('Token da turma'), 'abcd 2345');
+  await fireEvent.press(screen.getByRole('button', { name: 'Continuar' }));
+  await fireEvent.press(await screen.findByRole('button', { name: 'Entendi' }));
+}
+
 describe('Acesso', () => {
-  it('normaliza e confere a matrícula como o protótipo', async () => {
-    expect(mascararMatricula('jdi12')).toBe('JDI-12');
-    expect(conferirMatricula('JDI-12')).toMatchObject({ ok: true, matricula: 'JDI-12' });
-    expect(conferirMatricula('JDI-99')).toEqual({ ok: false, erro: 'Nº 99 não está na lista da JDI.' });
-    expect(conferirMatricula('ABC-1')).toEqual({ ok: false, erro: 'Turma ABC não encontrada. Confira com o professor.' });
+  it('token em 2 blocos; formato errado e 1º acesso sem internet não seguem', async () => {
+    expect(mascararToken('abcd2345x')).toBe('ABCD-2345');
+    expect(mascararToken('ab-c')).toBe('ABC');
+    await renderTela(<ComRede rede="offline"><Acesso /></ComRede>);
+    await fireEvent.changeText(screen.getByLabelText('Token da turma'), 'abc');
+    await fireEvent.press(screen.getByRole('button', { name: 'Continuar' }));
+    expect(screen.getByText(/O token tem 8 letras e números/)).toBeTruthy();
+    await fireEvent.changeText(screen.getByLabelText('Token da turma'), TOKEN);
+    await fireEvent.press(screen.getByRole('button', { name: 'Continuar' }));
+    expect(screen.getByText(/O 1º acesso precisa de internet/)).toBeTruthy();
+    expect(servidorMock.conferirTokenTurma).not.toHaveBeenCalled();
   });
 
-  it('mostra erro de formato e bloqueia o 1º acesso sem internet', async () => {
-    await renderTela(<Acesso />);
-    const campo = screen.getByPlaceholderText('JDI-33');
-    await fireEvent.changeText(campo, 'x');
-    await fireEvent.press(screen.getByRole('button', { name: 'Entrar' }));
-    expect(screen.getByText('! Use turma e número. Ex.: JDI-33.')).toBeTruthy();
-    await fireEvent.changeText(campo, 'jdi12');
-    await fireEvent.press(screen.getByRole('button', { name: 'Entrar' }));
-    expect(screen.getByText('O 1º acesso da turma precisa de internet.')).toBeTruthy();
-  });
-
-  it('entra offline quando a turma já está no aparelho', async () => {
+  it('1º acesso: token → instruções com a sigla → código; guarda sessão, token da API e verificador', async () => {
+    servidorMock.sha256.mockImplementation(hashReal);
     memoria.set('turma', { codigo: 'JDI 2026', prefixo: 'JDI', recebidaEm: '08:00' });
-    await renderTela(<Acesso />);
-    await fireEvent.changeText(screen.getByPlaceholderText('JDI-33'), 'JDI-12');
+    await renderTela(<ComRede rede="online"><Acesso /></ComRede>);
+    await fireEvent.changeText(screen.getByLabelText('Token da turma'), 'abcd 2345');
+    await fireEvent.press(screen.getByRole('button', { name: 'Continuar' }));
+    expect(await screen.findByText('1. A sigla da turma: JDI')).toBeTruthy();
+    expect(servidorMock.conferirTokenTurma).toHaveBeenCalledWith(TOKEN);
+    await fireEvent.press(screen.getByRole('button', { name: 'Entendi' }));
+    await fireEvent.changeText(screen.getByLabelText('Código pessoal'), 'jdi12');
+    await fireEvent.press(screen.getByRole('button', { name: 'Entrar' }));
+    expect(screen.getByText(/Use JDI \+ nº da chamada/)).toBeTruthy();
+    await fireEvent.changeText(screen.getByLabelText('Código pessoal'), 'jdi 12 05/03/2012');
+    await fireEvent.press(screen.getByRole('button', { name: 'Entrar' }));
+    expect(servidorMock.entrarNaApi).toHaveBeenCalledWith(TOKEN, 'JDI1205032012');
+    expect(memoria.get('sessao')).toEqual({ turma: 'JDI 2026', mat: 'JDI-12' });
+    expect(memoria.get('token.JDI 2026|JDI-12')).toBe('t');
+    const [v] = memoria.get('verificadores') as any[];
+    expect(JSON.stringify(v)).not.toMatch(/2012|ABCD/);
+    expect(await conferirVerificador([v], TOKEN, 'JDI1205032012', hashReal)).toBeTruthy();
+    expect(rotas.replace).toHaveBeenCalledWith('/inicio');
+  });
+
+  it('recusa da API aparece com a mensagem dela (código errado, bloqueio)', async () => {
+    servidorMock.entrarNaApi.mockRejectedValueOnce(Object.assign(new servidorMock.ErroEnvio('Muitas tentativas. Tente de novo em 15 min.', 'recusado'), { status: 429 }));
+    memoria.set('turma', { codigo: 'JDI 2026', prefixo: 'JDI', recebidaEm: '08:00' });
+    await renderTela(<ComRede rede="online"><Acesso /></ComRede>);
+    await ateOCodigo();
+    await fireEvent.changeText(screen.getByLabelText('Código pessoal'), 'JDI1205032012');
+    await fireEvent.press(screen.getByRole('button', { name: 'Entrar' }));
+    expect(await screen.findByText(/Muitas tentativas/)).toBeTruthy();
+    expect(memoria.has('sessao')).toBe(false);
+  });
+
+  it('sem internet: entra de novo só com o token e o código já usados neste aparelho', async () => {
+    servidorMock.sha256.mockImplementation(hashReal);
+    memoria.set('turma', { codigo: 'JDI 2026', prefixo: 'JDI', recebidaEm: '08:00' });
+    memoria.set('verificadores', [await criarVerificador({ turma: { codigo: 'JDI 2026', prefixo: 'JDI' }, matricula: 'JDI-12', nome: 'Ana' }, TOKEN, 'JDI1205032012', hashReal, 's1')]);
+    await renderTela(<ComRede rede="offline"><Acesso /></ComRede>);
+    await ateOCodigo();
+    await fireEvent.changeText(screen.getByLabelText('Código pessoal'), 'JDI1206032012');
+    await fireEvent.press(screen.getByRole('button', { name: 'Entrar' }));
+    expect(await screen.findByText(/só entra quem já entrou neste aparelho/)).toBeTruthy();
+    await fireEvent.changeText(screen.getByLabelText('Código pessoal'), 'JDI1205032012');
     await fireEvent.press(screen.getByRole('button', { name: 'Entrar' }));
     expect(memoria.get('sessao')).toEqual({ turma: 'JDI 2026', mat: 'JDI-12' });
-    expect(rotas.replace).toHaveBeenCalledWith('/inicio');
+    expect(memoria.has('token.JDI 2026|JDI-12')).toBe(false);
+    expect(servidorMock.entrarNaApi).not.toHaveBeenCalled();
+  });
+
+  it('sessão revogada pela API (401) volta para a tela do token e mantém os dados do aluno', async () => {
+    memoria.set('sessao', { turma: 'JDI 2026', mat: 'JDI-12' });
+    memoria.set('token.JDI 2026|JDI-12', 'velho');
+    memoria.set('dados.JDI 2026|JDI-12', { progresso: { x: 1 }, pendencias: [] });
+    servidorMock.buscarComandos.mockRejectedValueOnce(Object.assign(new servidorMock.ErroEnvio('Sessão encerrada: a turma tem um token novo. Entre de novo.', 'recusado'), { status: 401 }));
+    redeReal.valor = 'online';
+    try {
+      await renderTela(<Acesso />);
+      await screen.findByText('Sessão encerrada: a turma tem um token novo. Entre de novo.');
+    } finally {
+      redeReal.valor = 'offline';
+    }
+    expect(memoria.has('sessao')).toBe(false);
+    expect(memoria.has('token.JDI 2026|JDI-12')).toBe(false);
+    expect(memoria.get('dados.JDI 2026|JDI-12')).toEqual({ progresso: { x: 1 }, pendencias: [] });
+    expect(rotas.replace).toHaveBeenCalledWith('/acesso');
   });
 });
 

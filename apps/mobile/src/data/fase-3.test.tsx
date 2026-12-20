@@ -22,6 +22,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   redeReal.valor = 'online';
   memoria.set('sessao', { turma: 'JDI 2026', mat: 'JDI-12' });
+  memoria.set('token.JDI 2026|JDI-12', 't'); // sessão na API (desde a 7.5 o app não entra sozinho)
   memoria.set(CHAVE, dadosDeExemplo());
 });
 afterAll(() => {

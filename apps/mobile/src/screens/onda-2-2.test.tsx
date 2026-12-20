@@ -31,6 +31,7 @@ beforeEach(() => {
   for (const k of Object.keys(params)) delete params[k];
   // Aluno 12 logado, com o histórico de exemplo (2 pendências).
   memoria.set('sessao', { turma: 'JDI 2026', mat: 'JDI-12' });
+  memoria.set('token.JDI 2026|JDI-12', 't'); // sessão na API (desde a 7.5 o app não entra sozinho)
   memoria.set('turma', { codigo: 'JDI 2026', prefixo: 'JDI', recebidaEm: '08:00' });
   memoria.set('dados.JDI 2026|JDI-12', dadosDeExemplo());
 });

@@ -34,12 +34,15 @@ export const repositorioMock = {
 };
 export const servidorMock = {
   SERVIDOR: 'http://10.0.2.2:8787',
-  sha256: async () => 'a'.repeat(64),
+  /** Constante por padrão (pacotes); os testes do verificador trocam pela de verdade. */
+  sha256: jest.fn(async (_t: string) => 'a'.repeat(64)),
+  salAleatorio: () => 'sal-de-teste',
   baixarPacote: jest.fn(async () => {
     throw new Error('sem servidor nos testes');
   }),
   enviarResposta: jest.fn(async () => {}),
-  entrarNaApi: jest.fn(async () => ({ token: 't', aluno: { nome: 'Ana', matricula: 'JDI-12' } })),
+  conferirTokenTurma: jest.fn(async () => ({ turma: { codigo: 'JDI 2026', prefixo: 'JDI' } })),
+  entrarNaApi: jest.fn(async () => ({ token: 't', aluno: { nome: 'Ana', matricula: 'JDI-12' }, turma: { codigo: 'JDI 2026', prefixo: 'JDI', vagas: 40 } })),
   registrarAparelho: jest.fn(async () => ({})),
   buscarComandos: jest.fn(async () => []),
   enviarRecibo: jest.fn(async () => ({})),
