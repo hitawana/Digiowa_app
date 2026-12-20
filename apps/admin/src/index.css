@@ -203,6 +203,12 @@ input:disabled, select:disabled { background: #eaeae6; color: var(--ink-soft); b
 .lista--compacta { max-height: 320px; overflow-y: auto; border-top: 1px solid var(--line); }
 .tags { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 .tag { font: 400 14px/20px var(--font-mono); padding: 2px var(--space-2); border: 1px solid var(--ink); background: var(--surface); }
+/* 7.6: bloqueio de login, ações por professor, reset de senha e token na aba Acessos */
+.tag--alerta { border-color: var(--danger); color: var(--danger); }
+.acoes { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+.reset { display: grid; gap: var(--space-3); margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px dashed var(--line-strong); }
+.token-turma { display: grid; gap: var(--space-2); }
+.dado--grande { font-size: 20px; line-height: 28px; color: var(--ink); letter-spacing: 1px; }
 
 .tabela-rolagem { overflow-x: auto; }
 .tabela { width: 100%; border-collapse: collapse; font: 400 15px/24px var(--font-sans); }

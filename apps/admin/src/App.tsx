@@ -1,15 +1,23 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 
-import { api, entrar, ErroApi, lerLista, salvarSessao, sessaoSalva, type Aluno, type Professor, type Sessao, type Turma } from './api.ts'
+import { formatarTokenTurma } from '@digiowa/contract'
 
-type Aba = 'professores' | 'turmas' | 'vinculos'
+import { api, entrar, ErroApi, lerLista, salvarSessao, sessaoSalva, type AcessoAluno, type Aluno, type AlunoNovo, type Professor, type Sessao, type Turma } from './api.ts'
+
+type Aba = 'professores' | 'turmas' | 'vinculos' | 'acessos'
 type Aviso = { tipo: 'ok' | 'erro'; texto: string } | null
 
 const ABAS: { id: Aba; rotulo: string }[] = [
   { id: 'professores', rotulo: 'Professores' },
   { id: 'turmas', rotulo: 'Turmas' },
   { id: 'vinculos', rotulo: 'Vínculos' },
+  { id: 'acessos', rotulo: 'Acessos' },
 ]
+
+const hora = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '')
+const dataHora = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'
+const ROTULO_ACESSO: Record<AcessoAluno['acesso'], string> = { nunca_acessou: 'Nunca entrou', ativo: 'No app', deslogado: 'Saiu' }
 
 function Campo({ rotulo, ajuda, children }: { rotulo: string; ajuda?: string; children: ReactNode }) {
   return (
@@ -75,9 +83,43 @@ function Entrar({ aoEntrar }: { aoEntrar: (s: Sessao) => void }) {
 }
 
 // --- Professores -------------------------------------------------------------
-function Professores({ lista, aoCriar }: { lista: Professor[]; aoCriar: (p: { email: string; nome: string; senha: string }) => Promise<void> }) {
+function Professores({
+  lista,
+  aoCriar,
+  aoTrocarSenha,
+  aoDesbloquear,
+}: {
+  lista: Professor[]
+  aoCriar: (p: { email: string; nome: string; senha: string }) => Promise<void>
+  aoTrocarSenha: (id: number, senha: string) => Promise<void>
+  aoDesbloquear: (id: number) => Promise<void>
+}) {
   const [form, setForm] = useState({ nome: '', email: '', senha: '' })
   const [aviso, setAviso] = useState<Aviso>(null)
+  // Reset de senha: um professor por vez, com a senha nova digitada pelo Administrativo.
+  const [resetId, setResetId] = useState<number | null>(null)
+  const [senhaNova, setSenhaNova] = useState('')
+  const [avisoLista, setAvisoLista] = useState<Aviso>(null)
+
+  const agir = async (acao: () => Promise<void>, ok: string) => {
+    try {
+      await acao()
+      setAvisoLista({ tipo: 'ok', texto: ok })
+      return true
+    } catch (err) {
+      setAvisoLista({ tipo: 'erro', texto: (err as Error).message })
+      return false
+    }
+  }
+
+  const trocarSenha = async (e: FormEvent, p: Professor) => {
+    e.preventDefault()
+    const ok = await agir(() => aoTrocarSenha(p.id, senhaNova), `Senha de ${p.nome} trocada. As sessões abertas dele foram encerradas; passe a senha nova pessoalmente.`)
+    if (ok) {
+      setResetId(null)
+      setSenhaNova('')
+    }
+  }
 
   const enviar = async (e: FormEvent) => {
     e.preventDefault()
@@ -119,11 +161,37 @@ function Professores({ lista, aoCriar }: { lista: Professor[]; aoCriar: (p: { em
                 <span className="dado">{p.email}</span>
                 <span className="tags">
                   {p.turmas.length ? p.turmas.map((t) => <span key={t} className="tag">{t}</span>) : <span className="texto-apoio">Sem turma vinculada</span>}
+                  {p.bloqueado_ate && <span className="tag tag--alerta">Bloqueado até {hora(p.bloqueado_ate)}</span>}
                 </span>
+                <span className="acoes">
+                  {p.bloqueado_ate && (
+                    <button type="button" className="botao botao--secundario" aria-label={`Desbloquear o login de ${p.nome}`} onClick={() => void agir(() => aoDesbloquear(p.id), `Login de ${p.nome} desbloqueado.`)}>
+                      Desbloquear
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="botao botao--secundario"
+                    aria-expanded={resetId === p.id}
+                    aria-label={`Trocar a senha de ${p.nome}`}
+                    onClick={() => (setResetId(resetId === p.id ? null : p.id), setSenhaNova(''), setAvisoLista(null))}
+                  >
+                    Trocar senha
+                  </button>
+                </span>
+                {resetId === p.id && (
+                  <form className="reset" onSubmit={(e) => void trocarSenha(e, p)}>
+                    <Campo rotulo={`Senha nova de ${p.nome}`} ajuda="Mínimo de 8 caracteres. As sessões abertas com a senha antiga são encerradas.">
+                      <input type="password" autoComplete="new-password" required minLength={8} maxLength={200} value={senhaNova} onChange={(e) => setSenhaNova(e.target.value)} autoFocus />
+                    </Campo>
+                    <button className="botao botao--principal">Salvar senha nova</button>
+                  </form>
+                )}
               </li>
             ))}
           </ul>
         )}
+        <Mensagem aviso={avisoLista} />
       </section>
     </div>
   )
@@ -134,10 +202,12 @@ function Turmas({
   lista,
   aoCriar,
   aoIncluirAlunos,
+  aoNovoToken,
 }: {
   lista: Turma[]
-  aoCriar: (t: { codigo: string; prefixo: string; vagas: number }) => Promise<void>
-  aoIncluirAlunos: (turmaId: number, alunos: { numero: number; nome: string }[]) => Promise<Aluno[]>
+  aoCriar: (t: { codigo: string; prefixo: string; vagas: number }) => Promise<{ token: string }>
+  aoIncluirAlunos: (turmaId: number, alunos: AlunoNovo[]) => Promise<Aluno[]>
+  aoNovoToken: (turmaId: number) => Promise<{ token: string; sessoes_encerradas: number }>
 }) {
   const [form, setForm] = useState({ codigo: '', prefixo: '', vagas: '40' })
   const [aviso, setAviso] = useState<Aviso>(null)
@@ -145,17 +215,31 @@ function Turmas({
   const [texto, setTexto] = useState('')
   const [avisoLista, setAvisoLista] = useState<Aviso>(null)
   const [alunos, setAlunos] = useState<Aluno[] | null>(null)
+  const [avisoToken, setAvisoToken] = useState<Aviso>(null)
 
   const turma = lista.find((t) => t.id === turmaId)
 
   const criar = async (e: FormEvent) => {
     e.preventDefault()
     try {
-      await aoCriar({ codigo: form.codigo, prefixo: form.prefixo, vagas: Number(form.vagas) })
-      setAviso({ tipo: 'ok', texto: `Turma ${form.codigo} criada.` })
+      const t = await aoCriar({ codigo: form.codigo, prefixo: form.prefixo, vagas: Number(form.vagas) })
+      setAviso({ tipo: 'ok', texto: `Turma ${form.codigo} criada. Token da turma: ${formatarTokenTurma(t.token)} (o professor vê no menu da turma).` })
       setForm({ codigo: '', prefixo: '', vagas: '40' })
     } catch (err) {
       setAviso({ tipo: 'erro', texto: (err as Error).message })
+    }
+  }
+
+  const gerarToken = async (t: Turma) => {
+    const ok = window.confirm(
+      `Gerar um token novo para ${t.codigo}?\n\nTodos os alunos da turma saem do app e precisam entrar de novo com o token novo. As respostas e notas continuam guardadas.`,
+    )
+    if (!ok) return
+    try {
+      const r = await aoNovoToken(t.id)
+      setAvisoToken({ tipo: 'ok', texto: `Token novo de ${t.codigo}: ${formatarTokenTurma(r.token)}. ${r.sessoes_encerradas} aparelho(s) saíram.` })
+    } catch (err) {
+      setAvisoToken({ tipo: 'erro', texto: (err as Error).message })
     }
   }
 
@@ -163,8 +247,8 @@ function Turmas({
     e.preventDefault()
     if (!turma) return
     const { alunos: lidos, invalidas } = lerLista(texto)
-    if (invalidas.length) return setAvisoLista({ tipo: 'erro', texto: `Confira as linhas ${invalidas.join(', ')}: use "número; nome".` })
-    if (!lidos.length) return setAvisoLista({ tipo: 'erro', texto: 'Cole pelo menos uma linha no formato "número; nome".' })
+    if (invalidas.length) return setAvisoLista({ tipo: 'erro', texto: `Confira as linhas ${invalidas.join(', ')}: use "número; nome; DD/MM/AAAA" com uma data que exista.` })
+    if (!lidos.length) return setAvisoLista({ tipo: 'erro', texto: 'Cole pelo menos uma linha no formato "número; nome; DD/MM/AAAA".' })
     try {
       const r = await aoIncluirAlunos(turma.id, lidos)
       setAlunos(r)
@@ -205,8 +289,8 @@ function Turmas({
               ))}
             </select>
           </Campo>
-          <Campo rotulo="Alunos" ajuda={`Uma linha por aluno: "número; nome". A matrícula fica ${turma ? `${turma.prefixo}-número` : 'PREFIXO-número'}. Nome repetido no mesmo número é atualizado.`}>
-            <textarea rows={6} value={texto} onChange={(e) => setTexto(e.target.value)} placeholder={'12; Ana\n13; Bruno'} />
+          <Campo rotulo="Alunos" ajuda={`Uma linha por aluno: "número; nome; data de nascimento (DD/MM/AAAA)". A matrícula fica ${turma ? `${turma.prefixo}-número` : 'PREFIXO-número'}. O aluno entra no app com o código ${turma ? turma.prefixo : 'SIGLA'} + número + data (DDMMAAAA). A data não fica guardada; mesmo número atualiza nome e código.`}>
+            <textarea rows={6} value={texto} onChange={(e) => setTexto(e.target.value)} placeholder={'12; Ana; 05/03/2012\n13; Bruno; 14/07/2011'} autoComplete="off" spellCheck={false} />
           </Campo>
           <Mensagem aviso={avisoLista} />
           <button className="botao botao--principal" disabled={!turma}>Gravar lista</button>
@@ -215,6 +299,7 @@ function Turmas({
               {alunos.map((a) => (
                 <li key={a.matricula} className="lista__item lista__item--linha">
                   <span className="dado">{a.matricula}</span> {a.nome}
+                  {!a.tem_codigo && <span className="tag"> sem data: não entra no app</span>}
                 </li>
               ))}
             </ol>
@@ -235,6 +320,7 @@ function Turmas({
                   <th scope="col">Prefixo</th>
                   <th scope="col">Alunos</th>
                   <th scope="col">Professores</th>
+                  <th scope="col">Token</th>
                 </tr>
               </thead>
               <tbody>
@@ -244,12 +330,18 @@ function Turmas({
                     <td className="dado">{t.prefixo}</td>
                     <td className="dado">{t.alunos} de {t.vagas}</td>
                     <td className="dado">{t.professores.length}</td>
+                    <td>
+                      <button type="button" className="botao botao--secundario" onClick={() => void gerarToken(t)} aria-label={`Gerar token novo para ${t.codigo}`}>
+                        Gerar novo
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         )}
+        <Mensagem aviso={avisoToken} />
       </section>
     </div>
   )
@@ -347,6 +439,170 @@ function Vinculos({
   )
 }
 
+// --- Acessos (7.6) -----------------------------------------------------------
+function Acessos({
+  turmas,
+  verToken,
+  listar,
+  aoDesbloquear,
+  aoLiberarRede,
+}: {
+  turmas: Turma[]
+  verToken: (turmaId: number) => Promise<{ token: string; versao: number }>
+  listar: (turmaId: number) => Promise<AcessoAluno[]>
+  aoDesbloquear: (turmaId: number, matricula: string) => Promise<void>
+  aoLiberarRede: () => Promise<{ liberados: number }>
+}) {
+  const [turmaId, setTurmaId] = useState<number | ''>('')
+  const [alunos, setAlunos] = useState<AcessoAluno[] | null>(null)
+  const [token, setToken] = useState<{ token: string; versao: number } | null>(null)
+  const [aviso, setAviso] = useState<Aviso>(null)
+  const [avisoRede, setAvisoRede] = useState<Aviso>(null)
+  const turma = turmas.find((t) => t.id === turmaId)
+
+  const carregar = useCallback(
+    async (id: number) => {
+      try {
+        setAlunos(await listar(id))
+      } catch (err) {
+        setAviso({ tipo: 'erro', texto: (err as Error).message })
+      }
+    },
+    [listar],
+  )
+
+  const escolher = (valor: string) => {
+    const id = valor ? Number(valor) : ''
+    setTurmaId(id)
+    setAlunos(null)
+    setToken(null)
+    setAviso(null)
+    if (id !== '') void carregar(id)
+  }
+
+  const mostrarToken = async () => {
+    if (!turma) return
+    try {
+      setToken(await verToken(turma.id))
+    } catch (err) {
+      setAviso({ tipo: 'erro', texto: (err as Error).message })
+    }
+  }
+
+  const desbloquear = async (a: AcessoAluno) => {
+    if (!turma) return
+    try {
+      await aoDesbloquear(turma.id, a.matricula)
+      setAviso({ tipo: 'ok', texto: `Código de ${a.nome} (${a.matricula}) desbloqueado.` })
+      await carregar(turma.id)
+    } catch (err) {
+      setAviso({ tipo: 'erro', texto: (err as Error).message })
+    }
+  }
+
+  const liberarRede = async () => {
+    try {
+      const r = await aoLiberarRede()
+      setAvisoRede({ tipo: 'ok', texto: r.liberados ? `${r.liberados} endereço(s) de rede liberado(s).` : 'Nenhuma rede estava bloqueada.' })
+    } catch (err) {
+      setAvisoRede({ tipo: 'erro', texto: (err as Error).message })
+    }
+  }
+
+  const bloqueados = alunos?.filter((a) => a.bloqueado_ate).length ?? 0
+
+  return (
+    <div className="grade">
+      <div className="pilha">
+        <section className="vidro vidro--destaque bloco" aria-labelledby="acesso-turma">
+          <h2 className="titulo-bloco" id="acesso-turma">Turma</h2>
+          <Campo rotulo="Turma">
+            <select value={turmaId} onChange={(e) => escolher(e.target.value)}>
+              <option value="">Escolha a turma</option>
+              {turmas.map((t) => (
+                <option key={t.id} value={t.id}>{t.codigo}</option>
+              ))}
+            </select>
+          </Campo>
+          {turma && (
+            <div className="token-turma">
+              {token ? (
+                <p>
+                  Token da turma: <strong className="dado dado--grande">{formatarTokenTurma(token.token)}</strong>{' '}
+                  <span className="texto-apoio">(versão {token.versao})</span>
+                </p>
+              ) : (
+                <button type="button" className="botao botao--secundario" onClick={() => void mostrarToken()}>Ver token da turma</button>
+              )}
+              <p className="texto-apoio">É o mesmo que o professor vê no menu da turma. Para trocar, use "Gerar novo" na aba Turmas.</p>
+            </div>
+          )}
+        </section>
+
+        <section className="vidro bloco" aria-labelledby="acesso-rede">
+          <h2 className="titulo-bloco" id="acesso-rede">Rede da escola</h2>
+          <p className="texto-apoio">Muitos tokens errados vindos da mesma rede bloqueiam a entrada dos alunos dessa rede por 15 min. Libere aqui se a turma inteira ficou parada.</p>
+          <Mensagem aviso={avisoRede} />
+          <button type="button" className="botao botao--secundario" onClick={() => void liberarRede()}>Liberar entrada da rede</button>
+        </section>
+      </div>
+
+      <section className="vidro bloco" aria-labelledby="acesso-alunos">
+        <h2 className="titulo-bloco" id="acesso-alunos">
+          {turma ? `Alunos de ${turma.codigo}` : 'Alunos'} {alunos && <span className="contagem">{alunos.length}</span>}
+        </h2>
+        {!turma ? (
+          <p className="texto-apoio">Escolha a turma para ver quem já entrou no app.</p>
+        ) : !alunos ? (
+          <p className="texto-apoio">Carregando…</p>
+        ) : alunos.length === 0 ? (
+          <p className="texto-apoio">A turma ainda não tem alunos. Grave a lista na aba Turmas.</p>
+        ) : (
+          <>
+            {bloqueados > 0 && <p className="texto-apoio">{bloqueados} aluno(s) com o código bloqueado por erros seguidos.</p>}
+            <div className="tabela-rolagem">
+              <table className="tabela">
+                <thead>
+                  <tr>
+                    <th scope="col">Matrícula</th>
+                    <th scope="col">Nome</th>
+                    <th scope="col">Acesso</th>
+                    <th scope="col">Último acesso</th>
+                    <th scope="col">Situação</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {alunos.map((a) => (
+                    <tr key={a.matricula}>
+                      <th scope="row" className="dado">{a.matricula}</th>
+                      <td>{a.nome}</td>
+                      <td>{ROTULO_ACESSO[a.acesso]}</td>
+                      <td className="dado">{dataHora(a.ultimo_acesso_em)}</td>
+                      <td>
+                        {!a.tem_codigo && <span className="tag">Sem data: não entra</span>}
+                        {a.bloqueado_ate && (
+                          <>
+                            <span className="tag tag--alerta">Bloqueado até {hora(a.bloqueado_ate)}</span>{' '}
+                            <button type="button" className="botao botao--secundario" aria-label={`Desbloquear o código de ${a.nome}`} onClick={() => void desbloquear(a)}>
+                              Desbloquear
+                            </button>
+                          </>
+                        )}
+                        {a.tem_codigo && !a.bloqueado_ate && <span className="texto-apoio">Ok</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+        <Mensagem aviso={aviso} />
+      </section>
+    </div>
+  )
+}
+
 // --- Painel ------------------------------------------------------------------
 function Painel({ sessao, aoSair }: { sessao: Sessao; aoSair: () => void }) {
   const [aba, setAba] = useState<Aba>('professores')
@@ -418,12 +674,20 @@ function Painel({ sessao, aoSair }: { sessao: Sessao; aoSair: () => void }) {
             <button type="button" className="botao botao--secundario" onClick={() => void carregar()}>Tentar de novo</button>
           </div>
         )}
-        {aba === 'professores' && <Professores lista={professores} aoCriar={(p) => depois(() => cliente.criarProfessor(p))().then(() => undefined)} />}
+        {aba === 'professores' && (
+          <Professores
+            lista={professores}
+            aoCriar={(p) => depois(() => cliente.criarProfessor(p))().then(() => undefined)}
+            aoTrocarSenha={(id, s) => depois(() => cliente.trocarSenhaProfessor(id, s))().then(() => undefined)}
+            aoDesbloquear={(id) => depois(() => cliente.desbloquearProfessor(id))().then(() => undefined)}
+          />
+        )}
         {aba === 'turmas' && (
           <Turmas
             lista={turmas}
-            aoCriar={(t) => depois(() => cliente.criarTurma(t))().then(() => undefined)}
+            aoCriar={(t) => depois(() => cliente.criarTurma(t))()}
             aoIncluirAlunos={(id, a) => depois(() => cliente.incluirAlunos(id, a))()}
+            aoNovoToken={(id) => depois(() => cliente.novoTokenTurma(id))()}
           />
         )}
         {aba === 'vinculos' && (
@@ -432,6 +696,15 @@ function Painel({ sessao, aoSair }: { sessao: Sessao; aoSair: () => void }) {
             turmas={turmas}
             aoVincular={(p, t) => depois(() => cliente.vincular(p, t))().then(() => undefined)}
             aoDesvincular={(p, t) => depois(() => cliente.desvincular(p, t))().then(() => undefined)}
+          />
+        )}
+        {aba === 'acessos' && (
+          <Acessos
+            turmas={turmas}
+            verToken={(id) => proteger(() => cliente.tokenTurma(id))}
+            listar={(id) => proteger(() => cliente.acessos(id))}
+            aoDesbloquear={(id, m) => proteger(() => cliente.desbloquearAluno(id, m)).then(() => undefined)}
+            aoLiberarRede={() => proteger(() => cliente.liberarRede())}
           />
         )}
       </main>
