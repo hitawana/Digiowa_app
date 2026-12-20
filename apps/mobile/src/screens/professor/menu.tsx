@@ -1,4 +1,6 @@
+import { formatarTokenTurma, type TokenDaTurma } from '@digiowa/contract';
 import { router, type Href } from 'expo-router';
+import { useEffect, useState } from 'react';
 import { AccessibilityInfo, Modal, Pressable, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -6,12 +8,42 @@ import { Button, IconButton, Text } from '@/components';
 import { useProfessor } from '@/data/professor';
 import { useTheme } from '@/theme';
 
-/** Menu do professor (protótipo): nome + turma · Painel da turma · Módulos · Trocar de turma · Ajustes · Sair. */
-export function MenuProfessor({ aberto, onFechar, turma }: { aberto: boolean; onFechar: () => void; turma: string | null }) {
+/**
+ * Menu do professor (protótipo): nome + turma · token da turma · Painel da turma · Módulos · Trocar de turma · Ajustes · Sair.
+ * O token só é buscado quando o professor pede (não fica na tela nem guardado no aparelho).
+ */
+export function MenuProfessor({ aberto, onFechar, turma, turmaId }: { aberto: boolean; onFechar: () => void; turma: string | null; turmaId: number | null }) {
   const t = useTheme();
   const c = t.colors;
-  const { sessaoProf, sairProf } = useProfessor();
+  const { sessaoProf, sairProf, api } = useProfessor();
+  const [token, setToken] = useState<string | null>(null);
+  const [erroToken, setErroToken] = useState<string | null>(null);
+  const [buscando, setBuscando] = useState(false);
+
+  // Fechar o menu ou trocar de turma esconde o token de novo.
+  useEffect(() => {
+    if (!aberto) {
+      setToken(null);
+      setErroToken(null);
+    }
+  }, [aberto, turmaId]);
+
   if (!sessaoProf) return null;
+
+  const verToken = async () => {
+    if (turmaId === null || buscando) return;
+    setBuscando(true);
+    setErroToken(null);
+    try {
+      const r = await api<TokenDaTurma>('GET', `/turmas/${turmaId}/token`);
+      setToken(r.token);
+      AccessibilityInfo.announceForAccessibility(`Token da turma: ${[...r.token].join(' ')}`);
+    } catch {
+      setErroToken('Sem conexão. O token aparece quando houver internet.');
+    } finally {
+      setBuscando(false);
+    }
+  };
   const nome = sessaoProf.nome;
 
   const ir = (rota: Href) => {
@@ -79,6 +111,23 @@ export function MenuProfessor({ aberto, onFechar, turma }: { aberto: boolean; on
               <IconButton icon="fechar" accessibilityLabel="Fechar menu" onPress={onFechar} />
             </View>
           </View>
+          {turmaId !== null ? (
+            <View style={{ gap: t.spacing[2], padding: t.spacing[4], borderBottomWidth: t.border.strong, borderBottomColor: c.ink }}>
+              <Text variant="mono" tone="inkSoft" style={{ textTransform: 'uppercase', letterSpacing: 1 }}>
+                Token da turma
+              </Text>
+              {token ? (
+                <Text variant="title" selectable accessibilityLabel={`Token da turma: ${[...token].join(' ')}`} style={{ letterSpacing: 2 }}>
+                  {formatarTokenTurma(token)}
+                </Text>
+              ) : (
+                <Button title="Ver token" onPress={() => void verToken()} loading={buscando} accessibilityHint="Mostra o token que os alunos digitam no primeiro acesso" />
+              )}
+              <Text variant="mono" tone="inkSoft">
+                {erroToken ?? 'Passe aos alunos para o 1º acesso. Token novo só pelo Administrativo.'}
+              </Text>
+            </View>
+          ) : null}
           <View style={{ flex: 1 }}>
             {item('Painel da turma', '/professor/turma')}
             {item('Módulos', '/professor/modulos')}

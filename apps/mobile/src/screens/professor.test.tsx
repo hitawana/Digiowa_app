@@ -16,11 +16,13 @@ import { useEstadoApp } from '@/data/estado-app';
 import { MODULOS } from '@/data/fixtures/modulos';
 import { EditarModulo } from '@/screens/professor/editar';
 import { EntrarProfessor } from '@/screens/professor/entrar';
+import { MenuProfessor } from '@/screens/professor/menu';
 import { PainelTurma } from '@/screens/professor/painel';
 
 // Respostas da API do professor por caminho (apps/api, 5.3).
 const API: Record<string, unknown> = {
   '/professor/login': { token: 'tk', nome: 'Prof. Ana' },
+  '/turmas/1/token': { token: 'ABCD2345', versao: 1 },
   '/turmas': [{ id: 1, codigo: 'JDI 2026', prefixo: 'JDI', vagas: 40, alunos: 2 }],
   '/turmas/1/liberacoes': [
     { id: 7, modulo_id: 'm1', versao: 1, titulo: 'Camadas do sistema', criado_em: '2026-12-14T10:00:00Z', contagens: { recebido: 1, baixado: 0, enviado: 0, deslogado: 0, nunca_acessou: 1 } },
@@ -79,6 +81,15 @@ describe('Professor', () => {
     expect(screen.getByLabelText('JDI-12, Ana, Recebido, nota 2 de 3')).toBeTruthy();
     expect(screen.getByLabelText('Recebido: 1')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Ninguém faltando/ })).toBeDisabled();
+  });
+
+  it('Menu: token da turma só aparece quando o professor pede, em 2 blocos', async () => {
+    memoria.set('prof.sessao', { token: 'tk', nome: 'Prof. Ana', email: 'a@b' });
+    await renderTela(<Online><MenuProfessor aberto onFechar={jest.fn()} turma="JDI 2026" turmaId={1} /></Online>);
+    expect(screen.queryByText('ABCD-2345')).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: 'Ver token' }));
+    expect(await screen.findByText('ABCD-2345')).toBeTruthy();
+    expect(servidorMock.chamar).toHaveBeenCalledWith('GET', '/turmas/1/token', undefined, 'tk');
   });
 
   it('P5: rascunho fica no aparelho e enviar publica a versão seguinte validada', async () => {

@@ -167,7 +167,7 @@ export function PainelTurma() {
           </View>
         </>
       )}
-      <MenuProfessor aberto={menu} onFechar={() => setMenu(false)} turma={turma?.codigo ?? null} />
+      <MenuProfessor aberto={menu} onFechar={() => setMenu(false)} turma={turma?.codigo ?? null} turmaId={turma?.id ?? null} />
     </Screen>
   );
 }
