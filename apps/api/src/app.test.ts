@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { after, before, test } from 'node:test';
 
-import { isTokenTurma, serializarPacote, type BaixarPacoteCommand, type Modulo } from '@digiowa/contract';
+import { corrigirNoAparelho, isTokenTurma, lerPacoteDoAluno, serializarPacote, type BaixarPacoteCommand, type Modulo } from '@digiowa/contract';
 
 import { criarApp, LOGIN_BLOQUEIO_MIN, LOGIN_MAX_FALHAS, TOKEN_MAX_FALHAS } from './app.ts';
 import { emitirToken, hashSenha } from './auth.ts';
@@ -42,7 +42,7 @@ const req = async (metodo: string, url: string, corpo?: unknown, token?: string)
 
 before(async () => {
   banco = await bancoEmbutido();
-  assert.deepEqual(await migrar(banco), ['001_inicial', '002_perfis', '003_acompanhamento', '004_tentativas_login', '005_token_turma', '006_codigo_pessoal', '007_sessao_professor']);
+  assert.deepEqual(await migrar(banco), ['001_inicial', '002_perfis', '003_acompanhamento', '004_tentativas_login', '005_token_turma', '006_codigo_pessoal', '007_sessao_professor', '008_pacote_aluno']);
   assert.deepEqual(await migrar(banco), [], 'migração não roda duas vezes');
   await banco.query("INSERT INTO administradores (email, nome, senha_hash) VALUES ('admin@escola.test', 'Adm', $1)", [hashSenha('senha-admin')]);
   app = criarApp({ banco, segredo: 'teste', urlPublica: 'http://10.0.2.2:3333', push: { enviar: async (m) => (pushes.push(...m), m.map(() => (erroPush ? { ok: false as const, erro: erroPush } : { ok: true as const }))) } });
@@ -161,8 +161,13 @@ test('upload calcula o hash, rejeita conteúdo inválido e versão repetida com 
   assert.equal((await req('POST', '/pacotes', outro, tokenProf)).status, 409);
   const invalido = serializarPacote({ ...modulo, id: 'x', aula: null });
   assert.equal((await req('POST', '/pacotes', invalido, tokenProf)).status, 422);
-  const baixado = await app.request('/pacotes/lpoo-2-3/1.json');
-  assert.equal(await baixado.text(), pacote, 'download devolve os bytes exatos');
+  // 7.8: download só com sessão; o professor recebe a versão dele, com os bytes exatos.
+  assert.equal((await app.request('/pacotes/lpoo-2-3/1.json')).status, 401, 'sem token não baixa');
+  const baixado = await app.request('/pacotes/lpoo-2-3/1.json', { headers: { Authorization: `Bearer ${tokenProf}` } });
+  assert.equal(await baixado.text(), pacote, 'download do professor devolve os bytes exatos');
+  assert.equal(baixado.headers.get('Cache-Control'), 'no-store', 'sem cache público: a resposta depende de quem pede');
+  const doAluno = await app.request('/pacotes/lpoo-2-3/1.json', { headers: { Authorization: `Bearer ${tokenAluno}` } });
+  assert.equal(doAluno.status, 404, 'aluno não baixa módulo que não foi liberado para a turma');
 });
 
 test('liberação gera o comando baixar_pacote v1, envia push e o aparelho busca o comando', async () => {
@@ -173,7 +178,12 @@ test('liberação gera o comando baixar_pacote v1, envia push e o aparelho busca
   const cmds = (await req('GET', '/aparelhos/inst-1/comandos', undefined, tokenAluno)).body as BaixarPacoteCommand[];
   assert.equal(cmds.length, 1);
   assert.equal(cmds[0].pacote.url, 'http://10.0.2.2:3333/pacotes/lpoo-2-3/1.json');
-  assert.equal(cmds[0].pacote.sha256, createHash('sha256').update(pacote).digest('hex'));
+  // 7.8: o comando aponta a versão do aluno, sem gabarito em claro.
+  const texto = await (await app.request(cmds[0].pacote.url.replace('http://10.0.2.2:3333', ''), { headers: { Authorization: `Bearer ${tokenAluno}` } })).text();
+  const sha = (t: string) => createHash('sha256').update(t, 'utf8').digest('hex');
+  assert.equal(cmds[0].pacote.sha256, sha(texto));
+  assert.equal(cmds[0].pacote.tamanho_bytes, Buffer.byteLength(texto, 'utf8'));
+  assert.ok(lerPacoteDoAluno(texto, sha(texto), { id: 'lpoo-2-3', versao: 1, sha256: cmds[0].pacote.sha256 }).ok);
   assert.deepEqual(pushes[0].data, { ...cmds[0] });
   assert.deepEqual([pushes[0].title, pushes[0].body, pushes[0].channelId], ['Módulo novo disponível', 'Estruturas de dados', 'modulos']);
 });
@@ -227,9 +237,19 @@ test('nota calculada no servidor; foto fica pendente até a avaliação do profe
     ],
   };
   const texto = JSON.stringify({ manifesto: { formato: 1, modulo_id: 'lpoo-2-3', versao: 2 }, conteudo });
-  await banco.query('INSERT INTO pacotes (modulo_id, versao, titulo, sha256, tamanho_bytes, conteudo, enviado_por) VALUES ($1, 2, $2, $3, $4, $5, $6)', [
-    'lpoo-2-3', modulo.titulo, createHash('sha256').update(texto).digest('hex'), texto.length, texto, profId,
-  ]);
+  assert.equal((await req('POST', '/pacotes', texto, tokenProf)).status, 201);
+  // 7.8: liberado, o aluno baixa a versão sem gabarito e a correção local pelo hash bate com a do servidor.
+  assert.equal((await req('POST', '/liberacoes', { turma_id: turmaId, modulo_id: 'lpoo-2-3', versao: 2 }, tokenProf)).status, 201);
+  const doAluno = await (await app.request('/pacotes/lpoo-2-3/2.json', { headers: { Authorization: `Bearer ${tokenAluno}` } })).text();
+  const sha = (t: string) => createHash('sha256').update(t, 'utf8').digest('hex');
+  const lido = lerPacoteDoAluno(doAluno, sha(doAluno), { id: 'lpoo-2-3', versao: 2, sha256: sha(doAluno) });
+  assert.ok(lido.ok && !doAluno.includes('"push"'));
+  if (lido.ok) {
+    const [qm, qp] = lido.modulo.questoes as Parameters<typeof corrigirNoAparelho>[0][];
+    assert.deepEqual(await corrigirNoAparelho(qm, 1, lido.modulo.sal, sha), { ok: true, gabarito: 1 });
+    assert.equal((await corrigirNoAparelho(qp, ' PUSH ', lido.modulo.sal, sha)).ok, true);
+    assert.equal((await corrigirNoAparelho(qp, 'pop', lido.modulo.sal, sha)).ok, false);
+  }
   const r = { versao_contrato: 1, id_envio: 'n1', aluno: { turma: 'JDI 2026', matricula: 'JDI-12' }, modulo: { id: 'lpoo-2-3', versao: 2 }, tipo: 'questao', respostas: { q1: 1, q2: ' PUSH ', q3: 'data:image/jpeg;base64,AAAA' }, finalizada: true, criado_em: '2026-12-14T10:00:00Z' };
   assert.equal((await req('POST', '/respostas', { ...r, respostas: { ...r.respostas, q3: 'foto-1.jpg' } }, tokenAluno)).status, 422, 'foto precisa ser imagem em data URL');
   const env = await req('POST', '/respostas', r, tokenAluno);
@@ -282,7 +302,7 @@ test('migração 005 dá token às turmas que já existiam', async () => {
       await b.query('INSERT INTO schema_migracoes (nome) VALUES ($1)', [m.nome]);
     }
     await b.query("INSERT INTO turmas (codigo, prefixo, vagas) VALUES ('A', 'A', 1), ('B', 'B', 1)");
-    assert.deepEqual(await migrar(b), ['005_token_turma', '006_codigo_pessoal', '007_sessao_professor']);
+    assert.deepEqual(await migrar(b), ['005_token_turma', '006_codigo_pessoal', '007_sessao_professor', '008_pacote_aluno']);
     const ts = await b.query<{ token_acesso: string; token_versao: number }>('SELECT token_acesso, token_versao FROM turmas ORDER BY id');
     assert.ok(ts.every((t) => isTokenTurma(t.token_acesso) && t.token_versao === 1));
     assert.notEqual(ts[0].token_acesso, ts[1].token_acesso);

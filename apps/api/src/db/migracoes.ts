@@ -1,3 +1,7 @@
+import { createHash, randomBytes } from 'node:crypto';
+
+import { paraModuloDoAluno, serializarPacoteDoAluno, type Modulo } from '@digiowa/contract';
+
 import { gerarTokenTurma } from '../auth.ts';
 import type { Banco } from './banco.ts';
 
@@ -166,7 +170,41 @@ export const MIGRACOES: { nome: string; sql: string; depois?: (tx: Banco) => Pro
     nome: '007_sessao_professor',
     sql: `ALTER TABLE professores ADD COLUMN sessao_versao INTEGER NOT NULL DEFAULT 1`,
   },
+  {
+    // Fase 7 (7.8): o pacote guardado continua sendo a versão do professor (com gabarito);
+    // o aparelho do aluno baixa a versão do aluno (gabarito em hash com o sal do pacote).
+    // Os pacotes já publicados ganham a versão do aluno aqui, e os comandos ainda não baixados
+    // passam a apontar o hash e o tamanho dela.
+    nome: '008_pacote_aluno',
+    sql: `
+    ALTER TABLE pacotes ADD COLUMN sal CHAR(32);
+    ALTER TABLE pacotes ADD COLUMN conteudo_aluno TEXT;
+    ALTER TABLE pacotes ADD COLUMN sha256_aluno CHAR(64);
+    ALTER TABLE pacotes ADD COLUMN tamanho_aluno_bytes INTEGER
+    `,
+    depois: async (tx) => {
+      for (const p of await tx.query<{ id: number; conteudo: string }>('SELECT id, conteudo FROM pacotes')) {
+        const v = versaoDoAluno(p.conteudo);
+        await tx.query('UPDATE pacotes SET sal = $2, conteudo_aluno = $3, sha256_aluno = $4, tamanho_aluno_bytes = $5 WHERE id = $1', [p.id, v.sal, v.conteudo, v.sha256, v.tamanho]);
+      }
+      await tx.query(`UPDATE comandos c SET payload = jsonb_set(jsonb_set(c.payload, '{pacote,sha256}', to_jsonb(p.sha256_aluno::text)), '{pacote,tamanho_bytes}', to_jsonb(p.tamanho_aluno_bytes)),
+        atualizado_em = now()
+        FROM liberacoes l JOIN pacotes p ON p.id = l.pacote_id
+        WHERE l.id = c.liberacao_id AND c.estado <> 'disponivel'`);
+      for (const col of ['sal', 'conteudo_aluno', 'sha256_aluno', 'tamanho_aluno_bytes']) await tx.query(`ALTER TABLE pacotes ALTER COLUMN ${col} SET NOT NULL`);
+    },
+  },
 ];
+
+const sha256 = (t: string) => createHash('sha256').update(t, 'utf8').digest('hex');
+
+/** Versão do aluno de um pacote do professor (texto exato publicado), com sal novo. */
+export function versaoDoAluno(conteudoProfessor: string) {
+  const m = (JSON.parse(conteudoProfessor) as { conteudo: Modulo }).conteudo;
+  const sal = randomBytes(16).toString('hex');
+  const conteudo = serializarPacoteDoAluno(paraModuloDoAluno(m, sal, sha256));
+  return { sal, conteudo, sha256: sha256(conteudo), tamanho: Buffer.byteLength(conteudo, 'utf8') };
+}
 
 export async function migrar(b: Banco): Promise<string[]> {
   await b.query('CREATE TABLE IF NOT EXISTS schema_migracoes (nome TEXT PRIMARY KEY, aplicada_em TIMESTAMPTZ NOT NULL DEFAULT now())');

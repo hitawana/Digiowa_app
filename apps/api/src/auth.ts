@@ -50,3 +50,14 @@ export const exigir = (papel: Sessao['papel'], segredo: string) => async (c: Con
   c.set('sessao', s);
   await next();
 };
+
+/** Papel de um token Bearer válido (só lê; quem confere versões e permissões é o middleware do papel). */
+export const papelDoToken = async (c: Context, segredo: string): Promise<Sessao['papel'] | null> => {
+  const token = c.req.header('Authorization')?.replace(/^Bearer /, '');
+  if (!token) return null;
+  try {
+    return ((await verify(token, segredo, 'HS256')) as unknown as Claims).papel ?? null;
+  } catch {
+    return null;
+  }
+};

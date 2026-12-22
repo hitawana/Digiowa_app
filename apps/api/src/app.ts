@@ -25,8 +25,9 @@ import { Hono, type Context, type Next } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { secureHeaders } from 'hono/secure-headers';
 
-import { conferirSenha, emitirToken, exigir, gerarTokenTurma, hashSenha, type Sessao } from './auth.ts';
+import { conferirSenha, emitirToken, exigir, gerarTokenTurma, hashSenha, papelDoToken as lerPapel, type Sessao } from './auth.ts';
 import type { Banco } from './db/banco.ts';
+import { versaoDoAluno } from './db/migracoes.ts';
 import type { EnviadorPush } from './push.ts';
 
 export interface Config {
@@ -479,9 +480,13 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     const [antigo] = await db.query<{ sha256: string }>('SELECT sha256 FROM pacotes WHERE modulo_id = $1 AND versao = $2', [man.modulo_id, man.versao]);
     if (antigo && antigo.sha256 !== hash) return c.json({ erro: 'Essa versão já existe com outro conteúdo. Aumente a versão.' }, 409);
     if (!antigo) {
-      await db.query('INSERT INTO pacotes (modulo_id, versao, titulo, sha256, tamanho_bytes, conteudo, enviado_por) VALUES ($1, $2, $3, $4, $5, $6, $7)', [
-        man.modulo_id, man.versao, lido.modulo.titulo, hash, Buffer.byteLength(corpo, 'utf8'), corpo, sessao(c).id,
-      ]);
+      // 7.8: guarda a versão do professor (com gabarito) e a do aluno (gabarito em hash), que é a que o aparelho baixa.
+      const aluno = versaoDoAluno(corpo);
+      await db.query(
+        `INSERT INTO pacotes (modulo_id, versao, titulo, sha256, tamanho_bytes, conteudo, enviado_por, sal, conteudo_aluno, sha256_aluno, tamanho_aluno_bytes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [man.modulo_id, man.versao, lido.modulo.titulo, hash, Buffer.byteLength(corpo, 'utf8'), corpo, sessao(c).id, aluno.sal, aluno.conteudo, aluno.sha256, aluno.tamanho],
+      );
     }
     return c.json({ modulo_id: man.modulo_id, versao: man.versao, sha256: hash, tamanho_bytes: Buffer.byteLength(corpo, 'utf8') }, antigo ? 200 : 201);
   });
@@ -495,13 +500,32 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
     ),
   );
 
-  // Download do pacote pelo aparelho (bytes exatos, conferidos pelo hash do comando).
-  app.get('/pacotes/:modulo/:arquivo', async (c) => {
-    const versao = Number(c.req.param('arquivo').replace(/\.json$/, ''));
-    const [p] = await db.query<{ conteudo: string }>('SELECT conteudo FROM pacotes WHERE modulo_id = $1 AND versao = $2', [c.req.param('modulo'), versao || 0]);
+  /**
+   * Download do pacote (bytes exatos, conferidos pelo hash do comando). Desde a 7.8 exige sessão:
+   * o professor recebe a versão dele (com gabarito, para o editor); o aluno, a versão do aluno, e só
+   * de módulo liberado para a turma dele. Sem cache (no-store do app inteiro): a resposta depende de quem pede.
+   */
+  const baixarPacote = async (c: Context<Env>) => {
+    const s = sessao(c);
+    const versao = Number(c.req.param('arquivo')!.replace(/\.json$/, ''));
+    const modulo = c.req.param('modulo')!;
+    const [p] =
+      s.papel === 'aluno'
+        ? await db.query<{ texto: string }>(
+            `SELECT p.conteudo_aluno AS texto FROM pacotes p
+             WHERE p.modulo_id = $1 AND p.versao = $2 AND EXISTS (SELECT 1 FROM liberacoes l WHERE l.pacote_id = p.id AND l.turma_id = $3)`,
+            [modulo, versao || 0, s.turma_id],
+          )
+        : await db.query<{ texto: string }>('SELECT conteudo AS texto FROM pacotes WHERE modulo_id = $1 AND versao = $2', [modulo, versao || 0]);
     if (!p) return c.json({ erro: 'Pacote não encontrado.' }, 404);
-    return c.body(p.conteudo, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=31536000, immutable' });
-  });
+    return c.body(p.texto, 200, { 'Content-Type': 'application/json; charset=utf-8' });
+  };
+  app.get('/pacotes/:modulo/:arquivo', async (c, next) => {
+    const papel = await lerPapel(c, segredo);
+    if (papel === 'aluno') return aluno(c, () => next());
+    if (papel === 'professor') return prof(c, () => next());
+    return c.json({ erro: 'Entre para baixar o pacote.' }, 401);
+  }, baixarPacote);
 
   // --- Liberação, comandos e push --------------------------------------------
   const montarComando = (idComando: string, p: { modulo_id: string; versao: number; sha256: string; tamanho_bytes: number }, emitido: Date): BaixarPacoteCommand => ({
@@ -516,7 +540,7 @@ export function criarApp({ banco: db, segredo, push, urlPublica }: Config) {
   /** Garante um comando por aparelho da turma para cada liberação (aparelhos novos recebem as antigas). */
   const gerarComandos = async (filtro: { liberacao_id?: number; aparelho_id?: number }) => {
     const rows = await db.query<{ liberacao_id: number; aparelho_id: number; modulo_id: string; versao: number; sha256: string; tamanho_bytes: number; criado_em: Date }>(
-      `SELECT l.id AS liberacao_id, ap.id AS aparelho_id, p.modulo_id, p.versao, p.sha256, p.tamanho_bytes, l.criado_em
+      `SELECT l.id AS liberacao_id, ap.id AS aparelho_id, p.modulo_id, p.versao, p.sha256_aluno AS sha256, p.tamanho_aluno_bytes AS tamanho_bytes, l.criado_em
        FROM liberacoes l JOIN pacotes p ON p.id = l.pacote_id
        JOIN alunos a ON a.turma_id = l.turma_id JOIN aparelhos ap ON ap.aluno_id = a.id
        LEFT JOIN comandos c ON c.liberacao_id = l.id AND c.aparelho_id = ap.id
