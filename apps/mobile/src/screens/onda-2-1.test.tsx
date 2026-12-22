@@ -2,7 +2,7 @@ import { fireEvent, screen } from '@testing-library/react-native';
 
 import { useEffect } from 'react';
 
-import { armazenamentoMock, memoria, redeReal, rotas, servidorMock } from '../../test/mocks';
+import { armazenamentoMock, memoria, redeReal, rotas, segredo, servidorMock } from '../../test/mocks';
 import { renderTela } from '../../test/render';
 
 jest.mock('expo-router', () => ({ router: require('../../test/mocks').rotas }));
@@ -81,7 +81,8 @@ describe('Acesso', () => {
     await fireEvent.press(screen.getByRole('button', { name: 'Entrar' }));
     expect(servidorMock.entrarNaApi).toHaveBeenCalledWith(TOKEN, 'JDI1205032012');
     expect(memoria.get('sessao')).toEqual({ turma: 'JDI 2026', mat: 'JDI-12' });
-    expect(memoria.get('token.JDI 2026|JDI-12')).toBe('t');
+    expect(segredo('token.JDI 2026|JDI-12')).toBe('t');
+    expect(memoria.has('token.JDI 2026|JDI-12')).toBe(false); // nada no banco comum
     const [v] = memoria.get('verificadores') as any[];
     expect(JSON.stringify(v)).not.toMatch(/2012|ABCD/);
     expect(await conferirVerificador([v], TOKEN, 'JDI1205032012', hashReal)).toBeTruthy();
@@ -111,7 +112,7 @@ describe('Acesso', () => {
     await fireEvent.changeText(screen.getByLabelText('Código pessoal'), 'JDI1205032012');
     await fireEvent.press(screen.getByRole('button', { name: 'Entrar' }));
     expect(memoria.get('sessao')).toEqual({ turma: 'JDI 2026', mat: 'JDI-12' });
-    expect(memoria.has('token.JDI 2026|JDI-12')).toBe(false);
+    expect(segredo('token.JDI 2026|JDI-12') ?? null).toBe(null);
     expect(servidorMock.entrarNaApi).not.toHaveBeenCalled();
   });
 
@@ -128,7 +129,7 @@ describe('Acesso', () => {
       redeReal.valor = 'offline';
     }
     expect(memoria.has('sessao')).toBe(false);
-    expect(memoria.has('token.JDI 2026|JDI-12')).toBe(false);
+    expect(segredo('token.JDI 2026|JDI-12') ?? null).toBe(null);
     expect(memoria.get('dados.JDI 2026|JDI-12')).toEqual({ progresso: { x: 1 }, pendencias: [] });
     expect(rotas.replace).toHaveBeenCalledWith('/acesso');
   });

@@ -1,7 +1,7 @@
 import { fireEvent, screen } from '@testing-library/react-native';
 import { useEffect } from 'react';
 
-import { memoria, params, rotas, servidorMock } from '../../test/mocks';
+import { memoria, params, rotas, segredo, servidorMock } from '../../test/mocks';
 import { renderTela } from '../../test/render';
 
 jest.mock('expo-router', () => {
@@ -70,7 +70,8 @@ describe('Professor', () => {
     await fireEvent.changeText(screen.getByLabelText(/^Senha/), 'certa');
     await fireEvent.press(screen.getByRole('button', { name: 'Entrar' }));
     await screen.findByRole('button', { name: 'Entrar' });
-    expect(memoria.get('prof.sessao')).toMatchObject({ token: 'tk', nome: 'Prof. Ana' });
+    expect(segredo('prof.sessao')).toMatchObject({ token: 'tk', nome: 'Prof. Ana' });
+    expect(memoria.has('prof.sessao')).toBe(false); // nada no banco comum
     expect(rotas.replace).toHaveBeenCalledWith('/professor/turma');
   });
 

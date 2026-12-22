@@ -2,6 +2,7 @@ import type { AcessoAluno, Avaliacao, Correcao, EstadoNaLiberacao } from '@digio
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { apagar, gravar, ler } from './armazenamento';
+import { apagarSegredo, gravarSegredo, lerSegredo } from './cofre';
 import { apagarRascunhos } from './rascunhos';
 import { chamar, ErroEnvio } from './servidor';
 
@@ -71,12 +72,12 @@ interface EstadoProfessor {
 const Ctx = createContext<EstadoProfessor | null>(null);
 
 export function ProfessorProvider({ children }: { children: ReactNode }) {
-  const [sessaoProf, setSessao] = useState<SessaoProf | null>(() => ler('prof.sessao', null));
+  const [sessaoProf, setSessao] = useState<SessaoProf | null>(() => lerSegredo<SessaoProf | null>('prof.sessao', null));
   const [turmaId, setTurma] = useState<number | null>(() => ler('prof.turma', null));
 
   const sairProf = useCallback(() => {
     setSessao(null);
-    apagar('prof.sessao');
+    apagarSegredo('prof.sessao');
     // Rascunho do editor é só deste aparelho e desta conta: sair apaga (decisão de 14/12).
     apagarRascunhos();
   }, []);
@@ -98,7 +99,7 @@ export function ProfessorProvider({ children }: { children: ReactNode }) {
     const r = await chamar<{ token: string; nome: string }>('POST', '/professor/login', { email, senha });
     const s = { token: r.token, nome: r.nome, email };
     setSessao(s);
-    gravar('prof.sessao', s);
+    gravarSegredo('prof.sessao', s);
   }, []);
 
   const escolherTurma = useCallback((id: number) => {

@@ -19,6 +19,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "br.com.digiowa.app",
+      "allowBackup": false,
       "googleServicesFile": "./google-services.json"
     },
     "web": {
@@ -36,7 +37,8 @@
         }
       ],
       "expo-sqlite",
-      "expo-notifications"
+      "expo-notifications",
+      "expo-secure-store"
     ],
     "experiments": {
       "typedRoutes": true,

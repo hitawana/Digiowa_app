@@ -10,6 +10,7 @@ import { Platform } from 'react-native';
 
 import { dadosDeExemplo, dadosVazios, moduloPorId, partes, type DadosAluno } from './aluno';
 import { apagar, gravar, ler } from './armazenamento';
+import { apagarSegredo, gravarSegredo, lerSegredo } from './cofre';
 import { MODULOS, PACOTES_INICIAIS } from './fixtures/modulos';
 import { obterTokenPush, useGatilhoPush } from './push';
 import { useRedeReal } from './rede-real';
@@ -154,7 +155,7 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
 
   // --- Ligação com a API: token do aluno, aparelho registrado e comandos pendentes ---------------
   const chaveToken = aluno ? `token.${aluno}` : null;
-  const tokenAtual = useCallback(() => (chaveToken ? ler<string | null>(chaveToken, null) : null), [chaveToken]);
+  const tokenAtual = useCallback(() => (chaveToken ? lerSegredo<string | null>(chaveToken, null) : null), [chaveToken]);
   // Entrada sem internet (verificador local): token da turma + código só na memória, até a rede voltar.
   const credenciais = useRef<{ token: string; codigo: string } | null>(null);
   const [avisoAcesso, setAvisoAcesso] = useState<string | null>(null);
@@ -188,7 +189,7 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
     try {
       const r = await entrarNaApi(cred.token, cred.codigo);
       credenciais.current = null;
-      gravar(chaveToken, r.token);
+      gravarSegredo(chaveToken, r.token);
       // Token novo: registra o aparelho de novo para a API marcar a sessão como ativa.
       apagar(`aparelho.${aluno}`);
       return r.token;
@@ -203,7 +204,7 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
   const tratarErroApi = useCallback(
     (e: unknown) => {
       if ((e as { status?: number }).status !== 401 || !chaveToken) return;
-      apagar(chaveToken);
+      apagarSegredo(chaveToken);
       if (!credenciais.current) revogar((e as Error).message || 'Sua sessão terminou. Entre de novo.');
     },
     [chaveToken, revogar],
@@ -465,12 +466,12 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
     });
     if ('jwt' in acesso) {
       credenciais.current = null;
-      gravar(`token.${chave}`, acesso.jwt);
+      gravarSegredo(`token.${chave}`, acesso.jwt);
       // Sessão nova na API: registra o aparelho de novo para o acesso aparecer como ativo.
       apagar(`aparelho.${chave}`);
     } else {
       credenciais.current = acesso.credenciais;
-      apagar(`token.${chave}`);
+      apagarSegredo(`token.${chave}`);
     }
     setAvisoAcesso(null);
     const s = { turma: t.codigo, mat };
@@ -484,7 +485,7 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
     if (token && rede !== 'offline') sairNaApi(token, instalacao).catch(() => undefined);
     if (aluno) {
       apagar(`aparelho.${aluno}`);
-      apagar(`token.${aluno}`);
+      apagarSegredo(`token.${aluno}`);
     }
     credenciais.current = null;
     setSessao(null);

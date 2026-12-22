@@ -61,3 +61,16 @@ export const servidorMock = {
 
 /** Rede real do aparelho nos testes (expo-network é nativo). */
 export const redeReal = { valor: 'offline' };
+
+/** Cofre (expo-secure-store) em memória: fica em memoria['cofre:<chave segura>'], limpo junto com o resto. */
+export const cofreMock = {
+  getItem: (k: string) => (memoria.has(`cofre:${k}`) ? (memoria.get(`cofre:${k}`) as string) : null),
+  setItem: (k: string, v: string) => void memoria.set(`cofre:${k}`, v),
+  deleteItemAsync: async (k: string) => void memoria.delete(`cofre:${k}`),
+};
+/** Valor guardado no cofre para a chave lógica (ex.: "prof.sessao"); undefined quando não há. */
+export function segredo(chave: string): unknown {
+  const { chaveSegura } = require('../src/data/cofre');
+  const v = memoria.get(`cofre:${chaveSegura(chave)}`) as string | undefined;
+  return v === undefined ? undefined : JSON.parse(v);
+}
