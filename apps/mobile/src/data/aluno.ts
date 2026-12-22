@@ -1,4 +1,4 @@
-import { ESTADOS_DO_MODULO, type EstadoDoModulo, type Modulo } from '@digiowa/contract';
+import { ESTADOS_DO_MODULO, type EstadoDoModulo, type ModuloNoAparelho as Modulo } from '@digiowa/contract';
 
 import type { Rede } from '@/components';
 

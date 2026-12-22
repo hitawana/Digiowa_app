@@ -1,4 +1,4 @@
-import type { Modulo } from '@digiowa/contract';
+import type { ModuloNoAparelho as Modulo } from '@digiowa/contract';
 import { useState } from 'react';
 import { AccessibilityInfo, View } from 'react-native';
 

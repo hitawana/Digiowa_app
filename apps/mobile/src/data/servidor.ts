@@ -14,12 +14,12 @@ export const sha256 = (texto: string) => digestStringAsync(CryptoDigestAlgorithm
 /** Sal aleatório (verificador local da entrada offline). */
 export const salAleatorio = () => randomUUID();
 
-/** Baixa o pacote para o cache do app (expo-file-system) e devolve o texto. */
-export async function baixarPacote(url: string): Promise<string> {
+/** Baixa o pacote (com a sessão do aluno, desde a 7.8) para o cache do app (expo-file-system) e devolve o texto. */
+export async function baixarPacote(url: string, token: string): Promise<string> {
   const destino = new File(Paths.cache, `pacote-${Date.now()}.json`);
   try {
     await Promise.race([
-      File.downloadFileAsync(url, destino),
+      File.downloadFileAsync(url, destino, { headers: { Authorization: `Bearer ${token}` } }),
       new Promise((_, rej) => setTimeout(() => rej(new Error('Tempo esgotado no download.')), TEMPO_LIMITE * 2)),
     ]);
     return await destino.text();

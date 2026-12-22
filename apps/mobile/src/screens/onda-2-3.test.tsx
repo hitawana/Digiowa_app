@@ -1,6 +1,8 @@
 import { fireEvent, screen } from '@testing-library/react-native';
 
-import { memoria, params, rotas } from '../../test/mocks';
+import { paraModuloDoAluno, type Modulo } from '@digiowa/contract';
+
+import { memoria, params, repositorioMock, rotas, servidorMock } from '../../test/mocks';
 import { renderTela } from '../../test/render';
 
 jest.mock('expo-router', () => {
@@ -48,6 +50,25 @@ it('resultado mostra a nota e o gabarito', async () => {
   await renderTela(<Resultado />);
   expect(screen.getByRole('header', { name: '3 de 4' })).toBeTruthy();
   expect(screen.getAllByText('Errada')).toHaveLength(1);
+});
+
+it('7.8: pacote do aluno (gabarito em hash) dá a mesma nota e não mostra o texto do gabarito da prática', async () => {
+  const { createHash } = require('crypto') as { createHash: (alg: string) => { update: (t: string) => { digest: (e: 'hex') => string } } };
+  const sha = (t: string) => createHash('sha256').update(t).digest('hex');
+  servidorMock.sha256.mockImplementation(async (t: string) => sha(t));
+  const original = repositorioMock.catalogo;
+  const lista = original() as Modulo[];
+  const doAluno = paraModuloDoAluno(lista.find((m) => m.id === 'lpoo-2-2')!, 'cd'.repeat(16), sha);
+  repositorioMock.catalogo = () => lista.map((m) => (m.id === 'lpoo-2-2' ? doAluno : m)) as never;
+  try {
+    params.id = 'lpoo-2-2';
+    memoria.set(CHAVE, { progresso: { 'lpoo-2-2': { unidade: 0, respostas: { q1: 1, q2: 0, q3: 1, q4: ' 5 ' }, fim: true } }, pendencias: [] });
+    await renderTela(<Resultado />);
+    expect(screen.getByRole('header', { name: '3 de 4' })).toBeTruthy();
+    expect(screen.getAllByText('Errada')).toHaveLength(1);
+  } finally {
+    repositorioMock.catalogo = original;
+  }
 });
 
 it('perfil mostra a ficha e sai da conta', async () => {

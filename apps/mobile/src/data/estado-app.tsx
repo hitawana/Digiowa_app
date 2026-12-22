@@ -292,7 +292,10 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
         const final = await processarComando(c.cmd, c.estado === 'recebido' ? 'recebido' : 'falhou', {
           baixar: async (url) => {
             try {
-              const txt = await baixarPacote(url);
+              // 7.8: o download exige a sessão do aluno na API.
+              const tk = await garantirToken();
+              if (!tk) throw new Error('Sem sessão na API.');
+              const txt = await baixarPacote(url, tk);
               setInstavel(false);
               if (__DEV__ && corromperProximo.current) {
                 corromperProximo.current = false;
@@ -320,7 +323,7 @@ export function EstadoAppProvider({ children }: { children: ReactNode }) {
       if (caiu) espera = setTimeout(() => setTique((n) => n + 1), 10_000);
     });
     return () => clearTimeout(espera);
-  }, [rede, turmaLocal, tique, travaCmd, reciboBestEffort]);
+  }, [rede, turmaLocal, tique, travaCmd, reciboBestEffort, garantirToken]);
 
   const baixas = useMemo(() => Object.fromEntries(comandos.map((c) => [c.cmd.modulo.id, PCT[c.estado]])), [comandos]);
   const falhas = useMemo(

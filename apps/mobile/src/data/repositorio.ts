@@ -1,4 +1,4 @@
-import type { BaixarPacoteCommand, CommandState, EstadoDoModulo, ItemFila, MotivoFalha, Modulo } from '@digiowa/contract';
+import type { BaixarPacoteCommand, CommandState, EstadoDoModulo, ItemFila, MotivoFalha, ModuloNoAparelho as Modulo } from '@digiowa/contract';
 
 import type { DadosAluno, ParteId, Pendencia } from './aluno';
 import { db } from './db/banco';

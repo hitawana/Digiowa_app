@@ -1,4 +1,4 @@
-import type { Modulo } from '@digiowa/contract';
+import type { ModuloNoAparelho as Modulo } from '@digiowa/contract';
 import { router } from 'expo-router';
 import { View } from 'react-native';
 

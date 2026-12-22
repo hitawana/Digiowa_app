@@ -1,4 +1,4 @@
-import type { Modulo } from '@digiowa/contract';
+import type { ModuloNoAparelho as Modulo } from '@digiowa/contract';
 import { View } from 'react-native';
 
 import { Bar, Button, Card, CardBody, CardHeader, CardTitle, Meta, Progress, Text } from '@/components';

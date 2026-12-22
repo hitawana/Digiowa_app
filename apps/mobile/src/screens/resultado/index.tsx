@@ -1,10 +1,12 @@
-import { respostaAceita } from '@digiowa/contract';
+import { corrigirNoAparelho, ehModuloDoAluno, type CorrecaoNoAparelho } from '@digiowa/contract';
 import { router, useLocalSearchParams } from 'expo-router';
+import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 
 import { Button, Label, Screen, Status, Text } from '@/components';
 import { moduloPorId, progresso } from '@/data/aluno';
 import { useEstadoApp } from '@/data/estado-app';
+import { sha256 } from '@/data/servidor';
 import { useTheme } from '@/theme';
 
 import { ChromeTela } from '../chrome';
@@ -12,12 +14,31 @@ import { FOTO_AGUARDANDO } from '../modulo/foto-questao';
 
 const LETRAS = 'ABCD';
 
-/** Resultado (D5): nota dos itens corrigíveis, aviso de envio e gabarito com explicação. */
+/**
+ * Resultado (D5): nota dos itens corrigíveis, aviso de envio e gabarito com explicação.
+ * Desde a 7.8 o pacote do aluno traz o gabarito em hash: a correção local confere o hash
+ * (assíncrono) e a nota oficial continua sendo a do servidor.
+ */
 export function Resultado() {
   const t = useTheme();
   const { id } = useLocalSearchParams<{ id?: string }>();
   const { dados } = useEstadoApp();
   const m = id ? moduloPorId(id) : undefined;
+  const r = m ? progresso(dados, m.id).respostas : {};
+  const chave = m ? `${m.id}|${m.versao}|${JSON.stringify(r)}` : '';
+  const [correcoes, setCorrecoes] = useState<{ chave: string; itens: Record<string, CorrecaoNoAparelho> } | null>(null);
+  useEffect(() => {
+    if (!m) return;
+    let vivo = true;
+    const sal = ehModuloDoAluno(m) ? m.sal : undefined;
+    void Promise.all(
+      m.questoes.map(async (q) => [q.id, q.tipo === 'foto' ? { ok: false, gabarito: null } : await corrigirNoAparelho(q, r[q.id], sal, sha256)] as const),
+    ).then((lista) => vivo && setCorrecoes({ chave, itens: Object.fromEntries(lista) }));
+    return () => {
+      vivo = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `chave` resume módulo, versão e respostas
+  }, [chave]);
   if (!m) {
     return (
       <Screen chrome={<ChromeTela rota="resultado" />}>
@@ -25,18 +46,28 @@ export function Resultado() {
       </Screen>
     );
   }
-  const r = progresso(dados, m.id).respostas;
+  if (correcoes?.chave !== chave) {
+    return (
+      <Screen chrome={<ChromeTela rota="resultado" />}>
+        <Text variant="body">Corrigindo…</Text>
+      </Screen>
+    );
+  }
   const itens = m.questoes.map((q) => {
     const v = r[q.id];
+    const c = correcoes.itens[q.id];
     if (q.tipo === 'multipla') {
-      return { q, ok: v === q.gabarito, sua: typeof v === 'number' ? `${LETRAS[v]}) ${q.opcoes[v]}` : '—', gab: `${LETRAS[q.gabarito]}) ${q.opcoes[q.gabarito]}` };
+      const g = c.gabarito;
+      return { q, ok: c.ok, sua: typeof v === 'number' ? `${LETRAS[v]}) ${q.opcoes[v]}` : '—', gab: g === null ? 'Veja a explicação abaixo.' : `${LETRAS[g]}) ${q.opcoes[g]}` };
     }
     if (q.tipo === 'foto') {
       // A nota da foto vem do professor depois do envio (L3).
       const enviada = typeof v === 'string' && v !== '';
       return { q, ok: false, foto: enviada, sua: enviada ? 'Foto tirada' : '—', gab: `O professor confere: ${q.criterio}` };
     }
-    return { q, ok: typeof v === 'string' && respostaAceita(q, v), sua: v ? String(v) : '—', gab: q.gabaritoTexto };
+    // Pacote do aluno: só o hash das respostas aceitas; o texto do gabarito fica com o professor.
+    const gab = 'gabaritoTexto' in q ? q.gabaritoTexto : c.ok ? String(v) : 'Veja a explicação abaixo.';
+    return { q, ok: c.ok, sua: v ? String(v) : '—', gab };
   });
   const nota = itens.filter((x) => x.ok).length;
   const fotos = itens.filter((x) => 'foto' in x && x.foto).length;
