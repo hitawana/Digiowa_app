@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
 import { aposFalha, criarTrava, enviarFila, esperaAposFalhas, processarComando, transicionar } from './sincronizacao.ts';
-import { isRespostaEnviada, serializarPacote } from './pacote.ts';
+import { isRespostaEnviada, serializarPacote, serializarPacoteDoAluno } from './pacote.ts';
+import { paraModuloDoAluno, type ModuloAluno } from './gabarito.ts';
 import type { BaixarPacoteCommand, CommandState } from './push.ts';
 import type { Modulo } from './dominio.ts';
 
@@ -12,14 +13,16 @@ const modulo: Modulo = {
   id: 'm-1', numero: '1.1', titulo: 'Módulo', disciplinaId: 'd', objetivo: 'o', versao: 2,
   aula: { unidades: [{ titulo: 'U', texto: 'T' }] }, questoes: [], laboratorio: null,
 };
-const texto = serializarPacote(modulo);
+// O aparelho baixa a versão do aluno (7.8); a do professor é recusada.
+const shaSync = (t: string) => createHash('sha256').update(t, 'utf8').digest('hex');
+const texto = serializarPacoteDoAluno(paraModuloDoAluno(modulo, 'ab'.repeat(16), shaSync));
 const comando = async (url = 'http://10.0.2.2:8787/pacotes/m-1.json'): Promise<BaixarPacoteCommand> => ({
   versao_contrato: 1, comando: 'baixar_pacote', id_comando: 'c1', modulo: { id: 'm-1', versao: 2 },
   pacote: { url, tamanho_bytes: texto.length, sha256: await sha(texto) }, emitido_em: '2026-12-12T10:00:00Z',
 });
 const rodar = async (baixar: () => Promise<string>, estado: CommandState = 'recebido') => {
   const passos: string[] = [];
-  const guardados: Modulo[] = [];
+  const guardados: ModuloAluno[] = [];
   const fim = await processarComando(await comando(), estado, {
     baixar, sha256: sha, guardar: (m) => void guardados.push(m), aoMudar: (e, f) => passos.push(f ? `${e}:${f.motivo}` : e),
   });
@@ -48,6 +51,15 @@ test('pacote corrompido termina em falhou e não é guardado', async () => {
   assert.equal(r.fim, 'falhou');
   assert.deepEqual(r.passos, ['baixando', 'verificando', 'falhou:pacote']);
   assert.equal(r.guardados.length, 0);
+});
+
+test('pacote do professor (gabarito em claro) não é aceito pelo aparelho do aluno', async () => {
+  const doProfessor = serializarPacote({ ...modulo, questoes: [{ id: 'q', tipo: 'multipla', enunciado: 'e', opcoes: ['a', 'b'], gabarito: 1, explicacao: 'x' }] });
+  const cmd = { ...(await comando()), pacote: { url: 'u', tamanho_bytes: doProfessor.length, sha256: await sha(doProfessor) } };
+  const passos: string[] = [];
+  const fim = await processarComando(cmd, 'recebido', { baixar: async () => doProfessor, sha256: sha, guardar: () => {}, aoMudar: (e, f) => passos.push(f ? `${e}:${f.motivo}` : e) });
+  assert.equal(fim, 'falhou');
+  assert.deepEqual(passos, ['baixando', 'verificando', 'falhou:pacote']);
 });
 
 test('queda de rede no download falha por rede e pode tentar de novo', async () => {

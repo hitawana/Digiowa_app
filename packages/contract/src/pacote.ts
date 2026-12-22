@@ -1,5 +1,6 @@
 import { SHA256_HEX } from './push.ts';
 import { validarModulo, type Modulo } from './dominio.ts';
+import { validarModuloAluno, type ModuloAluno } from './gabarito.ts';
 
 /**
  * Formato do pacote do módulo baixado pelo aparelho: um JSON com manifesto
@@ -25,23 +26,42 @@ export function serializarPacote(m: Modulo): string {
   return JSON.stringify(pacote);
 }
 
-export type LeituraPacote = { ok: true; modulo: Modulo } | { ok: false; erro: string };
+export type LeituraPacote<M = Modulo> = { ok: true; modulo: M } | { ok: false; erro: string };
+
+/** Texto canônico do pacote do aluno (7.8): mesmo manifesto, conteúdo sem gabarito em claro. */
+export function serializarPacoteDoAluno(m: ModuloAluno): string {
+  return JSON.stringify({ manifesto: { formato: PACOTE_FORMATO, modulo_id: m.id, versao: m.versao }, conteudo: m });
+}
+
+/** Pacote que o aparelho do aluno baixa: as mesmas conferências, com a validação da versão do aluno. */
+export function lerPacoteDoAluno(texto: string, sha256Calculado: string, esperado: { id: string; versao: number; sha256: string }): LeituraPacote<ModuloAluno> {
+  return lerPacoteCom(texto, sha256Calculado, esperado, validarModuloAluno);
+}
 
 /** Confere hash, manifesto e conteúdo. Qualquer divergência é pacote inválido. */
 export function lerPacote(texto: string, sha256Calculado: string, esperado: { id: string; versao: number; sha256: string }): LeituraPacote {
+  return lerPacoteCom(texto, sha256Calculado, esperado, validarModulo);
+}
+
+function lerPacoteCom<M extends { id: string }>(
+  texto: string,
+  sha256Calculado: string,
+  esperado: { id: string; versao: number; sha256: string },
+  validar: (v: unknown) => { ok: true; valor: M } | { ok: false; erros: string[] },
+): LeituraPacote<M> {
   if (!SHA256_HEX.test(esperado.sha256) || sha256Calculado.toLowerCase() !== esperado.sha256) {
     return { ok: false, erro: 'Hash não confere: pacote corrompido.' };
   }
-  let p: PacoteModulo;
+  let p: { manifesto?: ManifestoPacote; conteudo?: unknown };
   try {
-    p = JSON.parse(texto) as PacoteModulo;
+    p = JSON.parse(texto) as typeof p;
   } catch {
     return { ok: false, erro: 'Pacote ilegível.' };
   }
   const man = p?.manifesto;
   if (man?.formato !== PACOTE_FORMATO) return { ok: false, erro: 'Formato de pacote desconhecido.' };
   if (man.modulo_id !== esperado.id || man.versao !== esperado.versao) return { ok: false, erro: 'Pacote de outro módulo ou versão.' };
-  const v = validarModulo(p.conteudo);
+  const v = validar(p.conteudo);
   if (!v.ok) return { ok: false, erro: `Conteúdo inválido: ${v.erros[0]}.` };
   if (v.valor.id !== esperado.id) return { ok: false, erro: 'Conteúdo de outro módulo.' };
   return { ok: true, modulo: v.valor };

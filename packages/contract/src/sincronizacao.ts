@@ -1,5 +1,5 @@
-import { lerPacote } from './pacote.ts';
-import type { Modulo } from './dominio.ts';
+import { lerPacoteDoAluno } from './pacote.ts';
+import type { ModuloAluno } from './gabarito.ts';
 import type { BaixarPacoteCommand, CommandState } from './push.ts';
 
 // ---------------------------------------------------------------------------
@@ -27,7 +27,7 @@ export type MotivoFalha = 'rede' | 'pacote';
 export interface DepsComando {
   baixar: (url: string) => Promise<string>;
   sha256: (texto: string) => Promise<string>;
-  guardar: (m: Modulo) => void | Promise<void>;
+  guardar: (m: ModuloAluno) => void | Promise<void>;
   aoMudar: (estado: CommandState, falha?: { motivo: MotivoFalha; erro: string }) => void;
 }
 
@@ -45,7 +45,7 @@ export async function processarComando(cmd: BaixarPacoteCommand, estado: Command
   }
   atual = transicionar(atual, 'baixado')!;
   deps.aoMudar(atual);
-  const lido = lerPacote(texto, await deps.sha256(texto), { id: cmd.modulo.id, versao: cmd.modulo.versao, sha256: cmd.pacote.sha256 });
+  const lido = lerPacoteDoAluno(texto, await deps.sha256(texto), { id: cmd.modulo.id, versao: cmd.modulo.versao, sha256: cmd.pacote.sha256 });
   if (!lido.ok) {
     deps.aoMudar('falhou', { motivo: 'pacote', erro: lido.erro });
     return 'falhou';
